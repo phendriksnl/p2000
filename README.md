@@ -107,6 +107,7 @@ eigen `google-services.json`; zie de kop van het script).
 - [docs/DECODER.md](docs/DECODER.md): Zenoh-topics, MQTT, Home Assistant, Node-RED, UPS, ZeroTier/vriendennetwerk,
   paden en instellingen op het apparaat
 - [docs/P2000-WEB.md](docs/P2000-WEB.md): de webapp: opbouw, verrijking, API, zoeken, Query Builder, push, valkuilen
+- [docs/ANTENNE-GROUNDPLANE.md](docs/ANTENNE-GROUNDPLANE.md): groundplane-antenne voor 169,650 MHz bouwen en stap voor stap afregelen met een NanoVNA-H4 (DipStick)
 - Gerelateerd: [ledblok](https://github.com/phendriksnl/ledblok) (pixeldisplay in het rack, toont ook P2000) en
   [meshbrug](https://github.com/phendriksnl/meshbrug) (Meshtastic ↔ MQTT op dezelfde CoreMP135)
 
