@@ -1,0 +1,10 @@
+[package]
+name = "p2000-model"
+version = "0.1.0"
+edition = "2021"
+description = "Gedeelde P2000-typen (decoder, Zenoh-berichten, web-API); compileert ook naar wasm32"
+license = "MIT"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

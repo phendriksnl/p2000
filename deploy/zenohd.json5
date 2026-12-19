@@ -1,0 +1,45 @@
+// /etc/zenohd/zenohd.json5 — Zenoh-router op de CoreMP135
+//
+// - router op tcp/7447: aanspreekpunt voor LAN en ZeroTier (ZubNet 10.10.10.132, vrienden 172.30.81.226)
+// - MQTT-plugin op 1883: Home Assistant, Node-RED e.d. verbinden hier als met een MQTT-broker.
+//   MQTT-topics zijn 1-op-1 Zenoh-keys, bijv. p2000/core/msg (MQTT-wildcard p2000/#).
+// De p2000coremp135-service verbindt als peer met deze router (P2000_CONNECT=tcp/127.0.0.1:7447).
+{
+  mode: "router",
+  listen: { endpoints: ["tcp/[::]:7447"] },
+  plugins_loading: { enabled: true, search_dirs: ["/usr/lib"] },
+  plugins: {
+    mqtt: {
+      port: "0.0.0.0:1883",
+      // allow: "^p2000/.*",          // alleen P2000-topics doorlaten
+      // Login verplicht (LAN, ZubNet en vriendennetwerk); regels "gebruiker:wachtwoord", niet in git
+      auth: { dictionary_file: "/etc/zenohd/mqtt-users" },
+    },
+  },
+
+  // Vriendennetwerk ZeroTier "API tools" (interface zt6jy6unvg): alleen lezen.
+  // Abonneren en queries mogen; publiceren, queryables/replies, liveliness en de admin-space niet.
+  // (SSH e.d. zijn daar dicht via nftables, zie deploy/friends-firewall.sh.)
+  access_control: {
+    enabled: true,
+    default_permission: "allow",
+    rules: [
+      {
+        id: "friends_readonly",
+        permission: "deny",
+        flows: ["ingress"],
+        messages: ["put", "delete", "declare_queryable", "reply", "liveliness_token"],
+        key_exprs: ["**"],
+      },
+      {
+        id: "friends_no_admin",
+        permission: "deny",
+        flows: ["ingress"],
+        messages: ["query", "declare_subscriber", "liveliness_query", "declare_liveliness_subscriber"],
+        key_exprs: ["@/**"],
+      },
+    ],
+    subjects: [{ id: "friends", interfaces: ["zt6jy6unvg"] }],
+    policies: [{ rules: ["friends_readonly", "friends_no_admin"], subjects: ["friends"] }],
+  },
+}

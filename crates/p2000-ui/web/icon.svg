@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="104" fill="#1b1b1b"/>
+  <!-- pager body -->
+  <rect x="118" y="168" width="276" height="196" rx="30" fill="#2c2c2c" stroke="#3d3d3d" stroke-width="5"/>
+  <!-- red header bar with status light -->
+  <path d="M118 198 a30 30 0 0 1 30 -30 h216 a30 30 0 0 1 30 30 v18 h-276 z" fill="#d83a2e"/>
+  <circle cx="150" cy="183" r="8" fill="#fff"/>
+  <!-- screen -->
+  <rect x="150" y="238" width="212" height="92" rx="12" fill="#121512"/>
+  <rect x="168" y="262" width="150" height="12" rx="6" fill="#4a9d5b"/>
+  <rect x="168" y="288" width="110" height="12" rx="6" fill="#3a6e45"/>
+  <!-- alert waves -->
+  <g fill="none" stroke="#d83a2e" stroke-width="14" stroke-linecap="round">
+    <path d="M360 150 a70 70 0 0 1 52 52"/>
+    <path d="M372 120 a112 112 0 0 1 84 84"/>
+  </g>
+</svg>

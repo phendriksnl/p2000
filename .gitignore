@@ -1,0 +1,11 @@
+/target
+/dist
+result
+result-*
+
+# Android (Gradle) build output + secrets
+crates/p2000-ui/android/app/google-services.json
+crates/p2000-ui/android/app/src/main/jniLibs/
+crates/p2000-ui/android/.gradle/
+crates/p2000-ui/android/build/
+crates/p2000-ui/android/app/build/

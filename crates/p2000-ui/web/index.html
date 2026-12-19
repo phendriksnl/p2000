@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#1b1b1b">
+  <title>P2000 live</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="alternate" type="application/rss+xml" title="P2000 live" href="/api/rss">
+  <style>
+    /* Kleuren per thema. De app zet data-thema="licht|donker" op <html> zodra je in de app kiest;
+       zonder keuze volgt het de systeeminstelling (zoals de app zelf). */
+    :root { --bg: #1b1b1b; --tekst: #ddd; --paneel: #242424; --paneel-tekst: #e6e6e6; --rand: #3a3a3a;
+      --label: #bbb; --mut: #999; --link: #7fb0ff; --uit: #6a2b2b; --schaduw: rgba(0,0,0,.6); }
+    @media (prefers-color-scheme: light) {
+      :root:not([data-thema="donker"]) { --bg: #f6f6f6; --tekst: #1a1a1a; --paneel: #fff; --paneel-tekst: #1a1a1a;
+        --rand: #ccc; --label: #444; --mut: #555; --link: #0b5ad9; --uit: #b3261e; --schaduw: rgba(0,0,0,.2); }
+    }
+    :root[data-thema="licht"] { --bg: #f6f6f6; --tekst: #1a1a1a; --paneel: #fff; --paneel-tekst: #1a1a1a;
+      --rand: #ccc; --label: #444; --mut: #555; --link: #0b5ad9; --uit: #b3261e; --schaduw: rgba(0,0,0,.2); }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--tekst); font-family: system-ui, sans-serif; }
+    canvas#p2000 { position: absolute; inset: 0; width: 100%; height: 100%; outline: none; }
+    #laden { position: absolute; inset: 0; display: grid; place-items: center; }
+    /* Meldingen-knop en paneel, boven het canvas */
+    #belknop { position: fixed; right: 14px; bottom: 14px; z-index: 20; width: 48px; height: 48px; border-radius: 50%;
+      border: none; background: #2b6cff; color: #fff; font-size: 22px; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.5); }
+    #belknop.aan { background: #d83a2e; }
+    #paneel { position: fixed; right: 14px; bottom: 72px; z-index: 20; width: 300px; max-width: calc(100vw - 28px);
+      background: var(--paneel); color: var(--paneel-tekst); border: 1px solid var(--rand); border-radius: 12px; padding: 14px; display: none;
+      box-shadow: 0 6px 24px var(--schaduw); font-size: 14px; }
+    #paneel.open { display: block; }
+    #paneel h3 { margin: 0 0 8px; font-size: 16px; }
+    #paneel label { display: block; margin: 8px 0 3px; color: var(--label); }
+    #paneel select, #paneel .disc { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--paneel-tekst);
+      border: 1px solid var(--rand); border-radius: 7px; padding: 7px; font-size: 14px; }
+    #paneel .disc { display: flex; gap: 10px; flex-wrap: wrap; }
+    #paneel .disc span { white-space: nowrap; }
+    #paneel .knop { width: 100%; margin-top: 12px; padding: 10px; border: none; border-radius: 8px; background: #2b6cff;
+      color: #fff; font-weight: 600; font-size: 15px; cursor: pointer; }
+    #paneel .knop.uit { background: var(--uit); }
+    #paneel .mut { color: var(--mut); font-size: 12px; margin-top: 8px; }
+    #paneel a { color: var(--link); }
+  </style>
+</head>
+<body>
+  <canvas id="p2000"></canvas>
+  <div id="laden"><p>P2000 laden…</p></div>
+
+  <button id="belknop" title="Meldingen op je telefoon" aria-label="Meldingen">🔔</button>
+  <div id="paneel" role="dialog" aria-label="Pushmeldingen">
+    <h3>📟 Meldingen op je telefoon</h3>
+    <div id="pushinhoud">
+      <label for="regio">Gebied</label>
+      <select id="regio"></select>
+      <label>Disciplines</label>
+      <div class="disc">
+        <span><input type="checkbox" id="d-brandweer" checked> 🚒 Brandweer</span>
+        <span><input type="checkbox" id="d-ambulance" checked> 🚑 Ambulance</span>
+        <span><input type="checkbox" id="d-politie" checked> 🚓 Politie</span>
+      </div>
+      <label for="prio">Vanaf prioriteit</label>
+      <select id="prio">
+        <option value="1">alleen prio 1</option>
+        <option value="2">prio 1 en 2</option>
+        <option value="3" selected>alle meldingen</option>
+      </select>
+      <label for="zoektekst">Bevat tekst</label>
+      <input type="text" id="zoektekst" placeholder="bijv. amstelveen (leeg = alles)" autocapitalize="off" autocomplete="off">
+      <label style="display:flex;align-items:center;gap:.4em;margin-top:.4em"><input type="checkbox" id="opschaling" checked> ⚠ Altijd bij grote inzet</label>
+      <label for="capcodes">Volg eenheden (capcodes)</label>
+      <input type="text" id="capcodes" placeholder="bijv. 120101, 302231 (leeg = uit)" autocapitalize="off" autocomplete="off">
+      <button class="knop" id="aanmeldknop">Inschakelen</button>
+      <div class="mut" id="pushstatus"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import init from "./p2000-ui.js";
+    init({ module_or_path: "./p2000-ui_bg.wasm" });
+
+    // Service worker registreren (voor PWA + push)
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch((e) => console.warn("sw:", e));
+    }
+
+    // Deel-link: altijd naar het klembord, en op mobiel ook het native deelmenu (WhatsApp etc.)
+    window.p2000Deel = function (url) {
+      try { if (navigator.clipboard) navigator.clipboard.writeText(url); } catch (e) {}
+      try { if (navigator.share) navigator.share({ title: "P2000-melding", url: url }).catch(function () {}); } catch (e) {}
+    };
+
+    // "In de buurt": eigen locatie volgen; de app leest lat/lon periodiek uit.
+    window.__p2000pos = null;
+    window.p2000VolgLocatie = function () {
+      if (!navigator.geolocation) return;
+      try {
+        navigator.geolocation.watchPosition(
+          function (p) { window.__p2000pos = { lat: p.coords.latitude, lon: p.coords.longitude }; },
+          function () {},
+          { enableHighAccuracy: true, maximumAge: 30000, timeout: 20000 }
+        );
+      } catch (e) {}
+    };
+    window.p2000PosLat = function () { return window.__p2000pos ? window.__p2000pos.lat : NaN; };
+    window.p2000PosLon = function () { return window.__p2000pos ? window.__p2000pos.lon : NaN; };
+
+    // Wallboard: live-stream-overlay (video/iframe) over het canvas, aangestuurd door een egui-venster.
+    function p2000YouTubeEmbed(u) {
+      try {
+        const m = u.match(/(?:youtube\.com\/(?:watch\?v=|live\/)|youtu\.be\/)([\w-]{11})/);
+        if (m) return "https://www.youtube.com/embed/" + m[1] + "?autoplay=1&mute=1&playsinline=1";
+        if (u.includes("youtube.com/embed/")) return u;
+      } catch (e) {}
+      return null;
+    }
+    function p2000LoadHls(cb) {
+      if (window.Hls) return cb();
+      const s = document.createElement("script");
+      s.src = "https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.17/hls.min.js";
+      s.onload = cb;
+      document.head.appendChild(s);
+    }
+    window.p2000Video = function (url, x, y, w, h) {
+      let c = document.getElementById("p2000-stream");
+      if (!c) {
+        c = document.createElement("div");
+        c.id = "p2000-stream";
+        c.style.position = "fixed";
+        c.style.zIndex = "50";
+        c.style.background = "#000";
+        c.style.overflow = "hidden";
+        c.style.borderRadius = "6px";
+        document.body.appendChild(c);
+      }
+      const cv = document.getElementById("p2000");
+      const r = cv ? cv.getBoundingClientRect() : { left: 0, top: 0 };
+      c.style.left = r.left + x + "px";
+      c.style.top = r.top + y + "px";
+      c.style.width = w + "px";
+      c.style.height = h + "px";
+      c.style.display = "block";
+      if (c.dataset.url === url) return; // zelfde stream: alleen herpositioneren
+      c.dataset.url = url;
+      c.innerHTML = "";
+      if (url.includes(".m3u8")) {
+        const v = document.createElement("video");
+        v.autoplay = true; v.muted = true; v.playsInline = true; v.controls = true;
+        v.style.width = "100%"; v.style.height = "100%"; v.style.objectFit = "contain"; v.style.background = "#000";
+        c.appendChild(v);
+        if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = url; }
+        else { p2000LoadHls(function () { const hls = new Hls(); hls.loadSource(url); hls.attachMedia(v); }); }
+      } else {
+        const f = document.createElement("iframe");
+        f.src = p2000YouTubeEmbed(url) || url;
+        f.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture";
+        f.allowFullscreen = true;
+        f.style.width = "100%"; f.style.height = "100%"; f.style.border = "0";
+        c.appendChild(f);
+      }
+    };
+    window.p2000VideoHide = function () {
+      const c = document.getElementById("p2000-stream");
+      if (c) { c.style.display = "none"; c.innerHTML = ""; c.dataset.url = ""; }
+    };
+
+    // Wallboard: klok (tijd|datum, NL) en fullscreen voor narrowcasting.
+    window.p2000Klok = function () {
+      try {
+        const d = new Date();
+        const t = d.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
+        const dt = d.toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long" });
+        return t + "|" + dt;
+      } catch (e) { return "|"; }
+    };
+    window.p2000Fullscreen = function () {
+      try {
+        if (document.fullscreenElement) { document.exitFullscreen(); }
+        else { document.documentElement.requestFullscreen(); }
+      } catch (e) {}
+    };
+
+    // Scanner-modus: korte piep (WebAudio) en optioneel de melding voorlezen (spraak).
+    window.p2000Alarm = function (tekst, spreek) {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) {
+          const ac = window.__p2000ac || (window.__p2000ac = new AC());
+          if (ac.state === "suspended") ac.resume();
+          const o = ac.createOscillator(), g = ac.createGain();
+          o.type = "sine"; o.frequency.value = 880;
+          g.gain.setValueAtTime(0.0001, ac.currentTime);
+          g.gain.exponentialRampToValueAtTime(0.3, ac.currentTime + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.35);
+          o.connect(g); g.connect(ac.destination);
+          o.start(); o.stop(ac.currentTime + 0.36);
+        }
+      } catch (e) {}
+      try {
+        if (spreek && window.speechSynthesis) {
+          const u = new SpeechSynthesisUtterance(tekst);
+          u.lang = "nl-NL"; u.rate = 1.0;
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(u);
+        }
+      } catch (e) {}
+    };
+  </script>
+
+  <script>
+  (function () {
+    const REGIOS = [
+      "Groningen","Friesland","Drenthe","IJsselland","Twente","Noord- en Oost-Gelderland",
+      "Gelderland-Midden","Gelderland-Zuid","Utrecht","Noord-Holland Noord","Zaanstreek-Waterland",
+      "Kennemerland","Amsterdam-Amstelland","Gooi en Vechtstreek","Haaglanden","Hollands-Midden",
+      "Rotterdam-Rijnmond","Zuid-Holland-Zuid","Zeeland","Midden- en West-Brabant","Brabant-Noord",
+      "Brabant-Zuidoost","Noord- en Midden-Limburg","Zuid-Limburg","Flevoland"
+    ];
+    const $ = (id) => document.getElementById(id);
+    const belknop = $("belknop"), paneel = $("paneel"), status = $("pushstatus"), aanmeldknop = $("aanmeldknop");
+    const steun = "serviceWorker" in navigator && "PushManager" in window && window.isSecureContext;
+
+    // Gebiedskeuze vullen
+    const sel = $("regio");
+    sel.add(new Option("Heel Nederland", "0"));
+    REGIOS.forEach((n, i) => sel.add(new Option(n, String(i + 1))));
+
+    // Bewaarde voorkeuren
+    let voork = {};
+    try { voork = JSON.parse(localStorage.getItem("p2000push") || "{}"); } catch (_) {}
+    if (voork.regio != null) sel.value = String(voork.regio);
+    if (voork.prio) $("prio").value = String(voork.prio);
+    if (voork.disciplines) {
+      ["brandweer","ambulance","politie"].forEach((d) => { $("d-" + d).checked = voork.disciplines.includes(d); });
+    }
+    if (voork.tekst) $("zoektekst").value = voork.tekst;
+    if (voork.capcodes && voork.capcodes.length) $("capcodes").value = voork.capcodes.join(", ");
+    if (voork.opschaling === false) $("opschaling").checked = false;
+
+    function leesFilter() {
+      const regio = parseInt(sel.value, 10);
+      const disciplines = ["brandweer","ambulance","politie"].filter((d) => $("d-" + d).checked);
+      const prio = parseInt($("prio").value, 10);
+      const tekst = $("zoektekst").value.trim();
+      const capcodes = ($("capcodes").value.match(/\d+/g) || []).map(Number);
+      const opschaling = $("opschaling").checked;
+      return { regios: regio ? [regio] : [], disciplines, prio, tekst, capcodes, opschaling };
+    }
+    function bewaar(f) { try { localStorage.setItem("p2000push", JSON.stringify({ regio: parseInt(sel.value,10), prio: f.prio, disciplines: f.disciplines, tekst: f.tekst, capcodes: f.capcodes, opschaling: f.opschaling })); } catch (_) {} }
+
+    const b64urlNaarBytes = (s) => {
+      const pad = "=".repeat((4 - (s.length % 4)) % 4);
+      const b = atob((s + pad).replace(/-/g, "+").replace(/_/g, "/"));
+      return Uint8Array.from([...b].map((c) => c.charCodeAt(0)));
+    };
+    const bytesNaarB64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+    async function huidigeSub() {
+      const reg = await navigator.serviceWorker.ready;
+      return reg.pushManager.getSubscription();
+    }
+    function toon(aan, tekst) {
+      belknop.classList.toggle("aan", aan);
+      aanmeldknop.textContent = aan ? "Uitschakelen" : "Inschakelen";
+      aanmeldknop.classList.toggle("uit", aan);
+      status.innerHTML = tekst || (aan ? "Ingeschakeld. Wijzig hierboven en klik om te updaten." : "");
+    }
+
+    async function verstuurAanmelding(sub, filter) {
+      const r = await fetch("/api/push/aanmelden", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: sub.endpoint, p256dh: bytesNaarB64url(sub.getKey("p256dh")), auth: bytesNaarB64url(sub.getKey("auth")), ...filter }),
+      });
+      if (!r.ok) throw new Error("server " + r.status);
+    }
+
+    async function inschakelen() {
+      status.textContent = "Bezig…";
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") { status.textContent = "Geen toestemming voor meldingen."; return; }
+      const sl = await fetch("/api/push/sleutel");
+      if (!sl.ok) { status.textContent = "Push staat (nog) uit op de server."; return; }
+      const { sleutel } = await sl.json();
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlNaarBytes(sleutel) });
+      const filter = leesFilter();
+      await verstuurAanmelding(sub, filter);
+      bewaar(filter);
+      toon(true, "✓ Ingeschakeld. Wijzig hierboven en klik om te updaten.");
+    }
+
+    async function uitschakelen() {
+      status.textContent = "Bezig…";
+      const sub = await huidigeSub();
+      if (sub) {
+        try { await fetch("/api/push/afmelden", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: sub.endpoint }) }); } catch (_) {}
+        await sub.unsubscribe();
+      }
+      toon(false, "Uitgeschakeld.");
+    }
+
+    belknop.addEventListener("click", async () => {
+      paneel.classList.toggle("open");
+      if (paneel.classList.contains("open")) {
+        if (!steun) { status.textContent = "Deze browser ondersteunt geen pushmeldingen (of geen https)."; aanmeldknop.disabled = true; return; }
+        const sub = await huidigeSub();
+        toon(!!sub);
+      }
+    });
+
+    aanmeldknop.addEventListener("click", async () => {
+      aanmeldknop.disabled = true;
+      try {
+        const sub = await huidigeSub();
+        if (sub) {
+          // Al ingeschakeld: of updaten (filter gewijzigd) of uitschakelen? -> uitschakelen via de knop, updaten gebeurt bij wijziging
+          await uitschakelen();
+        } else {
+          await inschakelen();
+        }
+      } catch (e) { status.textContent = "Mislukt: " + e.message; }
+      aanmeldknop.disabled = false;
+    });
+
+    // Filter live bijwerken als je al bent ingeschakeld
+    ["regio","prio","d-brandweer","d-ambulance","d-politie","zoektekst","opschaling","capcodes"].forEach((id) => {
+      $(id).addEventListener("change", async () => {
+        const sub = await huidigeSub();
+        const filter = leesFilter();
+        bewaar(filter);
+        if (sub) { try { await verstuurAanmelding(sub, filter); status.textContent = "✓ Voorkeuren bijgewerkt."; } catch (e) { status.textContent = "Bijwerken mislukt: " + e.message; } }
+      });
+    });
+  })();
+  </script>
+</body>
+</html>

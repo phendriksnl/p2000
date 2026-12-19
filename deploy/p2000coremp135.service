@@ -1,0 +1,16 @@
+[Unit]
+Description=P2000 decoder -> Zenoh p2p + LCD (CoreMP135)
+After=network-online.target zenohd.service nut-server.service
+Wants=network-online.target zenohd.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/p2000coremp135
+ExecStart=/usr/local/bin/p2000coremp135
+Restart=always
+RestartSec=3
+# Laag geheugen (441 MB): begrens voor de zekerheid
+MemoryMax=96M
+
+[Install]
+WantedBy=multi-user.target

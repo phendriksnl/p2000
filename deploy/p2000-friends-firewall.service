@@ -1,0 +1,16 @@
+[Unit]
+Description=Firewall voor ZeroTier-vriendennetwerk (API tools)
+# Laden voordat ZeroTier de interface opzet, zodat er geen open moment is
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target zerotier-one.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/etc/p2000coremp135/friends-firewall.sh start
+ExecStop=/etc/p2000coremp135/friends-firewall.sh stop
+
+[Install]
+WantedBy=multi-user.target

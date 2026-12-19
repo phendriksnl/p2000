@@ -1,0 +1,4 @@
+# LilyGO P2000 T-Echo (USB-CDC, 239a:4405)
+#  - vaste naam /dev/p2000
+#  - ModemManager afblijven (die stuurt anders AT-commando's naar de decoder)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="239a", ATTRS{idProduct}=="4405", SYMLINK+="p2000", ENV{ID_MM_DEVICE_IGNORE}="1"

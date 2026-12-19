@@ -1,0 +1,36 @@
+[package]
+name = "p2000-web"
+version = "0.1.0"
+edition = "2021"
+description = "P2000 via Zenoh -> SurrealDB-server (ws) -> actix-web API + live WebSocket + egui/WASM-frontend"
+license = "MIT"
+
+[dependencies]
+p2000-model = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+actix-files = "0.6"
+actix-web = { version = "4", default-features = false, features = ["macros", "compress-gzip"] }
+actix-ws = "0.3"
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = "0.3"
+# Alleen PNG (geen TLS/C): voor de kaart-voorbeeldplaatjes van de deelpagina's (OpenGraph).
+image = { version = "0.25", default-features = false, features = ["png"] }
+# Web Push (RFC 8291/8188 + VAPID): puur Rust, geen TLS/C — cross-compileert naar musl. HTTPS-POST gaat via curl.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "ecdh", "std"] }
+hkdf = "0.12"
+sha2 = "0.10"
+aes-gcm = "0.10"
+base64 = "0.22"
+rand_core = { version = "0.6", features = ["getrandom"] }
+# FCM (native Android-push): RS256-JWT voor de service-account → OAuth2-token → FCM v1. Puur Rust; HTTPS via curl.
+rsa = { version = "0.9", features = ["sha2"] }
+# Alleen de client (ws://): de database draait als server in LXC 104 op bee, niet op de CoreMP135.
+# Geen TLS (LAN/ZeroTier), dus geen rustls/aws-lc om te cross-compileren.
+surrealdb = { version = "3.3", default-features = false, features = ["protocol-ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "process"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+zenoh = { version = "1.10", default-features = false, features = ["transport_tcp", "transport_udp", "transport_multilink"] }

@@ -1,0 +1,5 @@
+# /etc/zenohd/mqtt-users: MQTT-gebruikers voor zenoh-plugin-mqtt, één "gebruiker:wachtwoord" per regel.
+# Het echte bestand staat alleen op het apparaat (0600, eigenaar zenohd) en NIET in git.
+# deploy.sh maakt het aan met willekeurige wachtwoorden als het nog niet bestaat.
+homeassistant:VERVANG-MIJ
+nodered:VERVANG-MIJ

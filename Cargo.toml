@@ -1,0 +1,46 @@
+# P2000: de CoreMP135-service (dit pakket, root) + model, webapp en frontend in crates/.
+# `cargo build` zonder -p bouwt alleen de service (default-members), zodat scripts/build.sh ongewijzigd werkt.
+[workspace]
+members = [".", "crates/*"]
+default-members = ["."]
+resolver = "2"
+
+[workspace.dependencies]
+p2000-model = { path = "crates/p2000-model" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[package]
+name = "p2000coremp135"
+version = "0.1.0"
+edition = "2021"
+description = "P2000 FLEX pager decoder (LilyGO T-Echo via UART/USB) -> Zenoh p2p + LCD op M5Stack CoreMP135"
+license = "MIT"
+
+[dependencies]
+p2000-model = { workspace = true }
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive", "env"] }
+embedded-graphics = "0.8"
+serde = { workspace = true }
+serde_json = { workspace = true }
+serialport = { version = "4", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# Alleen tcp/udp: quic/tls trekken rustls/aws-lc mee, lastig te cross-compileren en hier niet nodig.
+zenoh = { version = "1.10", default-features = false, features = ["transport_tcp", "transport_udp", "transport_multilink"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+codegen-units = 4
+
+# WebAssembly-frontend: klein houden (wordt over het LAN/ZeroTier geladen)
+[profile.release.package.p2000-ui]
+opt-level = "s"
+
+[dev-dependencies]
+png = "0.17"

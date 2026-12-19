@@ -1,0 +1,4 @@
+# Doel: M5Stack CoreMP135 (STM32MP135, Cortex-A7, armv7 hard-float).
+# Statisch musl-binary, gebouwd met `cargo zigbuild` (zie scripts/build.sh).
+[target.armv7-unknown-linux-musleabihf]
+rustflags = ["-C", "target-cpu=cortex-a7"]

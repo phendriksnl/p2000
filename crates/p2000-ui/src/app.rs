@@ -1,0 +1,2889 @@
+use std::collections::BTreeMap;
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+use chrono::{DateTime, Local, Utc};
+use egui::{Color32, RichText};
+use p2000_model::api::{adres, diep_link, voeg_in, Actie, Heli, Inzet, LiveEvent, Melding, NodeStatus, QueryUitkomst, Stats};
+use p2000_model::{regio, Prio};
+use p2000_model::vraag::Vraag;
+use p2000_model::zoek::Zoek;
+use serde::{Deserialize, Serialize};
+use walkers::{lon_lat, HttpTiles, Map, MapMemory, Plugin, Position, Projector};
+
+use crate::geo::{self, Geocoder, Uitkomst};
+use crate::kaartlagen::{Grenzen, Laag};
+use crate::replay::{self, Replay};
+use crate::api_docs::ApiDocs;
+use crate::builder::Builder;
+use crate::tabel::{open_popup, KaartPopup, Kaartzaken, Query, Tabel};
+
+const DISCIPLINES: [&str; 5] = ["ambulance", "brandweer", "politie", "knrm", "onbekend"];
+const PRIOS: [(Prio, &str); 4] =
+    [(Prio::High, "A1/P1"), (Prio::Medium, "A2/P2"), (Prio::Low, "B/P3"), (Prio::Unknown, "overig")];
+const PAGINA: u32 = 200;
+/// Ingebouwde feeds voor de wallboard-ticker (naam, URL); aan/uit te vinken in de instellingen.
+const STANDAARD_FEEDS: [(&str, &str); 5] = [
+    ("NOS Nieuws", "https://feeds.nos.nl/nosnieuwsalgemeen"),
+    ("NOS Binnenland", "https://feeds.nos.nl/nosnieuwsbinnenland"),
+    ("NOS Sport", "https://feeds.nos.nl/nossportalgemeen"),
+    ("NU.nl", "https://www.nu.nl/rss/Algemeen"),
+    ("Tweakers", "https://feeds.feedburner.com/tweakers/mixed"),
+];
+/// Zonder regiofilter minstens zoveel meldingen laden (±8 uur landelijk), zodat ook rustige regio's zichtbaar zijn.
+const KAART_MIN: usize = 800;
+/// Zonder update van de node na deze tijd: offline.
+const NODE_TIMEOUT_S: i64 = 90;
+
+pub fn discipline_kleur(d: &str) -> Color32 {
+    match d {
+        "ambulance" => Color32::from_rgb(250, 200, 20),
+        "brandweer" => Color32::from_rgb(230, 57, 70),
+        "politie" => Color32::from_rgb(40, 110, 230),
+        "knrm" => Color32::from_rgb(255, 140, 0),
+        _ => Color32::from_gray(140),
+    }
+}
+
+pub fn prio_kleur(p: Prio) -> Color32 {
+    match p {
+        Prio::High => Color32::from_rgb(220, 40, 40),
+        Prio::Medium => Color32::from_rgb(235, 140, 30),
+        Prio::Low => Color32::from_rgb(70, 160, 90),
+        Prio::Unknown => Color32::from_gray(110),
+    }
+}
+
+/// Filter, bewaard in de browser (eframe-persistence).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Filter {
+    zoek: String,
+    disciplines: Vec<String>,
+    prios: Vec<Prio>,
+    /// Veiligheidsregio's; leeg = alle.
+    regios: Vec<u8>,
+    /// Testoproepen (TESTOPROEP MOB, proefalarm) tonen.
+    testen: bool,
+    /// Soorten incident (codes); leeg = alle.
+    incidenten: Vec<String>,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self {
+            zoek: String::new(),
+            disciplines: DISCIPLINES.iter().map(|s| s.to_string()).collect(),
+            prios: PRIOS.iter().map(|(p, _)| *p).collect(),
+            regios: Vec::new(),
+            testen: false,
+            incidenten: Vec::new(),
+        }
+    }
+}
+
+/// Uitleg van de zoeksyntax (`p2000_model::zoek`), als tooltip bij het zoekveld.
+const ZOEK_UITLEG: &str = "Zoekt in de tekst en de eenheden (hoofdletters maken niet uit; een getal = ook capcode).\n\
+    spatie of &&  = allebei\n\
+    | of ||       = een van beide (EN gaat vóór OF)\n\
+    !woord        = juist niet\n\
+    ( … )         = groeperen,  \"…\" = letterlijke woordgroep\n\n\
+    Voorbeeld: mmt (uithoorn | amstelveen) || traumaheli ouderkerk";
+
+impl Filter {
+    /// Zelfde voorwaarden als de server (`p2000-web` db::meldingen), voor live binnenkomende meldingen.
+    fn past(&self, m: &Melding) -> bool {
+        // Zoekexpressie (EN/OF/NIET, haakjes); een getal matcht ook op capcode
+        let past_zoek = Zoek::parse(&self.zoek).is_none_or(|z| z.past_melding(m));
+        past_zoek
+            && self.disciplines.iter().any(|d| *d == m.discipline)
+            && self.prios.contains(&m.prio)
+            && (self.regios.is_empty() || m.regio.is_some_and(|r| self.regios.contains(&r)))
+            && (self.testen || !m.test)
+            && (self.incidenten.is_empty() || m.incident.as_ref().is_some_and(|i| self.incidenten.contains(i)))
+    }
+
+    /// SurrealQL-voorwaarde die overeenkomt met dit filter (voor de Tabel-live query); "true" = alles.
+    /// Spiegelt de serverlogica van `db::meldingen`.
+    fn to_waar(&self) -> String {
+        let q = |s: &str| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
+        let mut w: Vec<String> = Vec::new();
+        if let Some(z) = Zoek::parse(&self.zoek) {
+            w.push(z.sql(&mut |t| q(t)));
+        }
+        if self.disciplines.len() < DISCIPLINES.len() {
+            if self.disciplines.is_empty() {
+                w.push("false".into());
+            } else {
+                w.push(format!("discipline IN [{}]", self.disciplines.iter().map(|d| q(d)).collect::<Vec<_>>().join(", ")));
+            }
+        }
+        if self.prios.len() < PRIOS.len() {
+            if self.prios.is_empty() {
+                w.push("false".into());
+            } else {
+                w.push(format!("prio IN [{}]", self.prios.iter().map(|p| q(p.as_str())).collect::<Vec<_>>().join(", ")));
+            }
+        }
+        if !self.regios.is_empty() {
+            w.push(format!("regio IN [{}]", self.regios.iter().map(u8::to_string).collect::<Vec<_>>().join(", ")));
+        }
+        if !self.testen {
+            w.push("test != true".into());
+        }
+        if !self.incidenten.is_empty() {
+            w.push(format!("incident IN [{}]", self.incidenten.iter().map(|i| q(i)).collect::<Vec<_>>().join(", ")));
+        }
+        if w.is_empty() {
+            "true".into()
+        } else {
+            w.join(" AND ")
+        }
+    }
+
+    fn query(&self, limit: u32, voor: Option<&str>, na: Option<&str>) -> String {
+        let mut q = vec![format!("limit={limit}")];
+        if let Some(v) = voor {
+            q.push(format!("voor={}", geo::urlencode(v)));
+        }
+        if let Some(n) = na {
+            q.push(format!("na={}", geo::urlencode(n)));
+        }
+        if !self.zoek.trim().is_empty() {
+            q.push(format!("zoek={}", geo::urlencode(self.zoek.trim())));
+        }
+        if self.disciplines.len() < DISCIPLINES.len() {
+            // Leeg filter: niets tonen, maar de server kent geen "niets" -> onmogelijke waarde
+            let d = if self.disciplines.is_empty() { "-".into() } else { self.disciplines.join(",") };
+            q.push(format!("discipline={}", geo::urlencode(&d)));
+        }
+        if self.prios.len() < PRIOS.len() {
+            let p: Vec<&str> = self.prios.iter().map(|p| p.as_str()).collect();
+            let p = if p.is_empty() { "-".into() } else { p.join(",") };
+            q.push(format!("prio={}", geo::urlencode(&p)));
+        }
+        if !self.regios.is_empty() {
+            let r: Vec<String> = self.regios.iter().map(u8::to_string).collect();
+            q.push(format!("regio={}", geo::urlencode(&r.join(","))));
+        }
+        if !self.testen {
+            q.push("test=false".into());
+        }
+        if !self.incidenten.is_empty() {
+            q.push(format!("incident={}", geo::urlencode(&self.incidenten.join(","))));
+        }
+        q.join("&")
+    }
+}
+
+pub enum Inbox {
+    Lijst { generatie: u64, erbij: bool, r: Result<Vec<Melding>, String> },
+    Nodes(Result<Vec<NodeStatus>, String>),
+    Stats(Result<Stats, String>),
+    Geo(String, Uitkomst),
+    Query(Result<Vec<QueryUitkomst>, String>),
+    Builder(Result<Vec<serde_json::Value>, String>),
+    Bundel(String, Result<Vec<Melding>, String>),
+    Replay { generatie: u64, r: Result<Vec<Melding>, String> },
+    Helis(Result<Vec<Heli>, String>),
+    Lopend(Result<Vec<Inzet>, String>),
+    /// Diep-link vanuit een deelpagina (#melding=/#incident=): melding(en) om te openen.
+    Diep { incident: Option<String>, r: Result<Vec<Melding>, String> },
+    /// Resultaat van een "Voer uit" in de API-tab.
+    ApiRun { url: String, r: Result<String, String> },
+    /// Externe feed-items voor de wallboard-ticker.
+    Feed(Result<Vec<FeedItem>, String>),
+    /// RainViewer-radarinfo (host + beschikbare frames).
+    Radar(Result<RadarInfo, String>),
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct FeedItem {
+    pub titel: String,
+    pub bron: String,
+    #[serde(default)]
+    pub inhoud: String,
+    #[serde(default)]
+    pub afbeelding: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct RadarInfo {
+    pub host: String,
+    pub radar: RadarFrames,
+}
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct RadarFrames {
+    #[serde(default)]
+    pub past: Vec<RadarFrame>,
+    #[serde(default)]
+    pub nowcast: Vec<RadarFrame>,
+}
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct RadarFrame {
+    pub path: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Tab {
+    Live,
+    Lopend,
+    Tabel,
+    /// Query Builder (klikken) en vrije SurrealQL in één tab; oude opgeslagen "Query" komt hier ook uit.
+    #[serde(alias = "Query")]
+    Builder,
+    Kaart,
+    Statistiek,
+    Api,
+}
+
+const TABS: [(Tab, &str); 7] = [
+    (Tab::Live, "Meldingen"),
+    (Tab::Lopend, "Nu bezig"),
+    (Tab::Tabel, "Tabel"),
+    (Tab::Builder, "Query Builder"),
+    (Tab::Kaart, "Kaart"),
+    (Tab::Statistiek, "Statistiek"),
+    (Tab::Api, "API"),
+];
+
+/// Tabbladen (één scherm tegelijk) of vensters (los, naast elkaar, zoals de demo op egui.rs).
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Weergave {
+    Tabbladen,
+    Vensters,
+}
+
+enum Verbinding {
+    Bezig(ewebsock::WsSender, ewebsock::WsReceiver),
+    /// De zender wordt niet gebruikt maar moet blijven bestaan: droppen sluit de verbinding.
+    Open(#[allow(dead_code)] ewebsock::WsSender, ewebsock::WsReceiver),
+    /// Wacht tot `f64` (egui-tijd) en verbindt dan opnieuw.
+    Weg(f64, String),
+}
+
+/// Pushfilter voor de native Android-app: welke meldingen een FCM-notificatie geven.
+/// `prio` is een drempel: 1 = alleen prio 1, 2 = prio 1 en 2, 3 = alles. Leeg `regios`/`disciplines` = alle.
+fn aan() -> bool {
+    true
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct PushInstelling {
+    regios: Vec<u8>,
+    disciplines: Vec<String>,
+    prio: u8,
+    /// Vrije tekst (bijv. "amstelveen" of "boelelaan"); leeg = geen tekstfilter.
+    #[serde(default)]
+    tekst: String,
+    /// Capcodes om altijd te volgen (eigen kazerne/post), ongeacht het filter.
+    #[serde(default)]
+    capcodes: Vec<u32>,
+    /// Altijd melden bij een groot/opgeschaald incident.
+    #[serde(default = "aan")]
+    opschaling: bool,
+}
+impl Default for PushInstelling {
+    fn default() -> Self {
+        // Standaard zoals de app tot nu toe registreerde: Fryslân (regio 2), alle disciplines, alle prio's.
+        Self { regios: vec![2], disciplines: Vec::new(), prio: 3, tekst: String::new(), capcodes: Vec::new(), opschaling: true }
+    }
+}
+
+// --- Android: FCM-token en pushfilter delen met de Kotlin-laag via bestanden in de app-map ---
+#[cfg(target_os = "android")]
+static PUSH_DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+/// Door `android_main` gezet: de interne datamap van de app (voor `fcm_token.txt` en `push_filter.json`).
+#[cfg(target_os = "android")]
+pub fn zet_push_dir(p: Option<std::path::PathBuf>) {
+    let _ = PUSH_DIR.set(p);
+}
+
+/// De map waar Kotlin `getFilesDir()` schrijft. `internal_data_path()` is op sommige toestellen de
+/// bovenliggende datamap; dan zit de echte files-map eronder. We kiezen de map die bestaat.
+#[cfg(target_os = "android")]
+fn android_files_dir() -> Option<std::path::PathBuf> {
+    let base = PUSH_DIR.get().and_then(|o| o.clone())?;
+    let files = base.join("files");
+    Some(if files.is_dir() { files } else { base })
+}
+
+pub struct App {
+    basis: String,
+    tx: Sender<Inbox>,
+    rx: Receiver<Inbox>,
+    ws: Verbinding,
+
+    meldingen: Vec<Melding>,
+    /// Meldingen uit een diep-link (#melding=/#incident=, push): blijven in de lijst na herladen.
+    diep_vast: Vec<Melding>,
+    /// Laatst geopende diep-link uit de hash, om een wijziging te zien.
+    diep_hash: Option<(Option<String>, String)>,
+    /// Wanneer een melding (id) live binnenkwam, voor de oplichtende achtergrond.
+    vers: BTreeMap<String, f64>,
+    nodes: BTreeMap<String, NodeStatus>,
+    stats: Option<Stats>,
+    stats_uren: u32,
+    stats_gehaald: f64,
+    fout: Option<String>,
+
+    filter: Filter,
+    filter_gewijzigd: Option<f64>,
+    generatie: u64,
+    laden: bool,
+    alles_geladen: bool,
+
+    tab: Tab,
+    weergave: Weergave,
+    /// Open vensters in de weergave `Vensters`.
+    vensters: Vec<Tab>,
+    tabel: Tabel,
+    query: Query,
+    builder: Builder,
+    /// Query Builder-tab in SurrealQL-modus (anders: klikken).
+    builder_sql: bool,
+    /// RSS-link onder de filters getoond.
+    rss_tonen: bool,
+    api: ApiDocs,
+    popups: Vec<KaartPopup>,
+    geselecteerd: Option<String>,
+    geo: Geocoder,
+    tegels: HttpTiles,
+    kaart: MapMemory,
+    kaartlaag: Laag,
+    /// Open incidentvensters: bundel-id en (zodra geladen) de meldingen.
+    bundels: Vec<(String, Option<Result<Vec<Melding>, String>>)>,
+    replay: Replay,
+    /// Helikopters boven NL (ADS-B), live via de WebSocket.
+    helis: Vec<Heli>,
+    helis_tonen: bool,
+    /// Lopende incidenten (Nu bezig), periodiek opgehaald.
+    lopend: Vec<Inzet>,
+    lopend_gehaald: f64,
+    /// Op smalle schermen: filters als zwevend venster i.p.v. vaste zijbalk.
+    filters_venster: bool,
+    /// Op brede schermen: de filterzijbalk ingeklapt (meer ruimte voor lijst/tabel/kaart).
+    filters_dicht: bool,
+    /// Tijd van de laatste deel-actie, voor de bevestigings-toast.
+    deel_tijd: Option<f64>,
+    /// Pushfilter (Android): welke meldingen een notificatie geven.
+    push: PushInstelling,
+    /// Instellingenvenster voor de push openklappen.
+    push_venster: bool,
+    /// Bewerkbare tekst voor de te volgen capcodes (komma-gescheiden).
+    push_capcodes_in: String,
+    /// Of het pushfilter bij deze start al één keer met de server is gesynchroniseerd (Android).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    push_gesynct: bool,
+    /// Opgeslagen filters (naam → filter), om snel tussen te wisselen.
+    filter_presets: Vec<(String, Filter)>,
+    /// Invoer voor het bewaren van een nieuw filter.
+    preset_naam: String,
+    /// "In de buurt": alleen meldingen binnen een straal van de eigen locatie (web).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    buurt: bool,
+    buurt_straal_km: f64,
+    /// Eigen locatie (lat, lon) uit de browser; alleen op het web.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    mijn_positie: Option<(f64, f64)>,
+    /// Of de browser-geolocatie al is gestart (web).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    buurt_gestart: bool,
+    /// Scanner-modus: geluid bij een nieuwe passende melding (web).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    scanner: bool,
+    /// Scanner leest de melding ook hardop voor (text-to-speech, web).
+    scanner_spreek: bool,
+    /// Warmtekaart-laag op de kaart (dichtheid van meldingen).
+    warmtekaart: bool,
+    /// Textuur van de warmtekaart (blijft tussen frames bestaan zodat hij geldig is bij het tekenen).
+    warmte_tex: Option<egui::TextureHandle>,
+    /// Buienradar-overlay (RainViewer) op de kaart.
+    buienradar: bool,
+    /// Huidig RainViewer-radarpad; leeg = nog niet opgehaald.
+    radar_pad: String,
+    /// Tijd (egui) van de laatste radar-info-ophaal.
+    radar_gehaald: f64,
+    /// Tegelbron voor de radarlaag (opnieuw aangemaakt als het pad verandert).
+    radar_tegels: Option<HttpTiles>,
+    /// Wallboard-/narrowcasting-modus: schermvullende, grote weergave.
+    wallboard: bool,
+    /// Externe feeds (RSS/Atom-URL's) voor de wallboard-ticker.
+    wallboard_feeds: Vec<String>,
+    /// Opgehaalde feed-items (titel, bron, inhoud, afbeelding-URL) voor de ticker.
+    wallboard_items: Vec<(String, String, String, String)>,
+    /// Hoe vaak de ticker naar het volgende bericht springt (seconden).
+    wallboard_ticker_sec: f64,
+    /// Tijd (egui) van de laatste feed-ophaal.
+    wallboard_feed_gehaald: f64,
+    /// Invoerveld om een feed toe te voegen.
+    wallboard_feed_in: String,
+    /// Wallboard-instellingenvenster (feeds beheren) open.
+    wallboard_instel: bool,
+    /// Filtervenster op de wallboard open.
+    wallboard_filter_open: bool,
+    /// Livestreams (naam, URL) voor de wallboard: YouTube-live, embed-URL of .m3u8.
+    streams: Vec<(String, String)>,
+    /// Welke stream getoond wordt in het zwevende videovenster (index); None = geen.
+    stream_keuze: Option<usize>,
+    /// Invoervelden om een stream toe te voegen.
+    stream_in_naam: String,
+    stream_in_url: String,
+    /// Licht, donker of volgens het systeem (onthouden).
+    thema: egui::ThemePreference,
+    /// Laatst aan de HTML doorgegeven thema (true = donker).
+    html_thema: Option<bool>,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, basis: Option<String>) -> Self {
+        let basis = basis.unwrap_or_else(web_basis).trim_end_matches('/').to_string();
+        // Iets steviger tekstcontrast dan de egui-standaard (de grijze tekst was aan de vage kant), per thema:
+        // lichte tekst op donker, donkere tekst op licht (eerder kreeg het lichte thema ook bijna-witte tekst).
+        cc.egui_ctx.style_mut_of(egui::Theme::Dark, |s| {
+            s.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_gray(235);
+            s.visuals.widgets.inactive.fg_stroke.color = Color32::from_gray(235);
+        });
+        cc.egui_ctx.style_mut_of(egui::Theme::Light, |s| {
+            s.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_gray(20);
+            s.visuals.widgets.inactive.fg_stroke.color = Color32::from_gray(20);
+            s.visuals.weak_text_color = Some(Color32::from_gray(85));
+            s.visuals.panel_fill = Color32::from_gray(246);
+            s.visuals.window_fill = Color32::from_gray(252);
+            s.visuals.faint_bg_color = Color32::from_gray(232);
+            s.visuals.extreme_bg_color = Color32::WHITE;
+            s.visuals.hyperlink_color = Color32::from_rgb(0, 90, 200);
+        });
+        let thema: egui::ThemePreference = cc.storage.and_then(|s| eframe::get_value(s, "thema")).unwrap_or(egui::ThemePreference::System);
+        cc.egui_ctx.set_theme(thema);
+        // Afbeeldingsloaders (voor feed-thumbnails op de wallboard, via de eigen proxy).
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+        let (tx, rx) = channel();
+        let filter: Filter = cc.storage.and_then(|s| eframe::get_value(s, "filter")).unwrap_or_default();
+        let tab = cc.storage.and_then(|s| eframe::get_value(s, "tab")).unwrap_or(Tab::Live);
+        let weergave = cc.storage.and_then(|s| eframe::get_value(s, "weergave")).unwrap_or(Weergave::Tabbladen);
+        let vensters = cc.storage.and_then(|s| eframe::get_value(s, "vensters")).unwrap_or(vec![Tab::Live, Tab::Kaart]);
+        let waar: String = cc.storage.and_then(|s| eframe::get_value(s, "tabel_waar")).unwrap_or_default();
+        let query: String = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, "query"))
+            .unwrap_or_else(|| "SELECT discipline, count() AS aantal FROM melding GROUP BY discipline;".into());
+        let (mut tab, mut weergave, mut vensters, mut filter) = (tab, weergave, vensters, filter);
+        let mut wallboard_start = false;
+        // URL-hash, bijv. `#tabel` of `#vensters,tabel,kaart`: gaat voor wat in de browser bewaard is
+        if let Some(h) = url_hash().filter(|h| !h.is_empty()) {
+            if h.split(',').any(|d| d == "wallboard" || d == "bord") {
+                wallboard_start = true;
+            }
+            let gekozen: Vec<Tab> = h
+                .split(',')
+                .filter_map(|d| TABS.iter().find(|(_, n)| n.eq_ignore_ascii_case(d) || tab_naam(d) == Some(n)).map(|t| t.0))
+                .collect();
+            if h.split(',').any(|d| d == "vensters") {
+                weergave = Weergave::Vensters;
+                if !gekozen.is_empty() {
+                    vensters = gekozen;
+                }
+            } else if let Some(t) = gekozen.first() {
+                weergave = Weergave::Tabbladen;
+                tab = *t;
+            }
+            // Regio's, bijv. `#friesland` of `#zaanstreek,amsterdam`: alleen die regio's tonen
+            let regios: Vec<u8> = h.split(',').filter_map(regio_uit_hash).collect();
+            if !regios.is_empty() {
+                filter.regios = regios;
+            }
+        }
+        // Builder: bewaarde vraag, of `#builder=<q>` (deelbare link uit de Builder-export)
+        let mut builder_vraag: Vraag = cc.storage.and_then(|s| eframe::get_value(s, "builder_vraag")).unwrap_or_default();
+        let builder_opgeslagen: Vec<(String, Vraag)> = cc.storage.and_then(|s| eframe::get_value(s, "builder_opgeslagen")).unwrap_or_default();
+        let mut builder_direct = false;
+        // `#query` opent de Query Builder meteen in SurrealQL-modus (zoals de oude Query-tab)
+        let builder_sql = url_hash().is_some_and(|h| h.split(',').any(|d| d == "query"));
+        if let Some(q) = url_hash_raw().and_then(|h| h.split(',').find_map(|d| d.strip_prefix("builder=").map(String::from))) {
+            if let Ok(v) = Vraag::van_url(&q) {
+                builder_vraag = v;
+                builder_direct = true;
+                weergave = Weergave::Tabbladen;
+                tab = Tab::Builder;
+            }
+        }
+        let mut kaart = MapMemory::default();
+        let _ = kaart.set_zoom(8.0);
+        let mut app = Self {
+            ws: verbind(&basis, &cc.egui_ctx),
+            basis,
+            tx,
+            rx,
+            meldingen: Vec::new(),
+            diep_vast: Vec::new(),
+            diep_hash: None,
+            vers: BTreeMap::new(),
+            nodes: BTreeMap::new(),
+            stats: None,
+            stats_uren: 24,
+            stats_gehaald: f64::NEG_INFINITY,
+            fout: None,
+            filter,
+            filter_gewijzigd: None,
+            generatie: 0,
+            laden: false,
+            alles_geladen: false,
+            tab,
+            weergave,
+            vensters,
+            tabel: Tabel::new(waar),
+            query: Query::new(query),
+            builder: Builder::new(builder_vraag, builder_opgeslagen),
+            builder_sql,
+            rss_tonen: false,
+            api: ApiDocs::default(),
+            popups: Vec::new(),
+            geselecteerd: None,
+            geo: Geocoder::default(),
+            tegels: maak_tegels(cc.egui_ctx.clone()),
+            kaart,
+            kaartlaag: cc.storage.and_then(|s| eframe::get_value(s, "kaartlaag")).unwrap_or_default(),
+            bundels: Vec::new(),
+            replay: Replay::default(),
+            helis: Vec::new(),
+            helis_tonen: cc.storage.and_then(|s| eframe::get_value(s, "helis")).unwrap_or(true),
+            lopend: Vec::new(),
+            lopend_gehaald: f64::NEG_INFINITY,
+            filters_venster: false,
+            filters_dicht: cc.storage.and_then(|st| eframe::get_value(st, "filters_dicht")).unwrap_or(false),
+            deel_tijd: None,
+            push: cc.storage.and_then(|st| eframe::get_value(st, "push")).unwrap_or_default(),
+            push_venster: false,
+            push_capcodes_in: String::new(),
+            push_gesynct: false,
+            filter_presets: cc.storage.and_then(|st| eframe::get_value(st, "filter_presets")).unwrap_or_default(),
+            preset_naam: String::new(),
+            buurt: false,
+            buurt_straal_km: cc.storage.and_then(|st| eframe::get_value(st, "buurt_straal_km")).unwrap_or(10.0),
+            mijn_positie: None,
+            buurt_gestart: false,
+            scanner: false,
+            scanner_spreek: cc.storage.and_then(|st| eframe::get_value(st, "scanner_spreek")).unwrap_or(false),
+            warmtekaart: cc.storage.and_then(|st| eframe::get_value(st, "warmtekaart")).unwrap_or(false),
+            warmte_tex: None,
+            buienradar: cc.storage.and_then(|st| eframe::get_value(st, "buienradar")).unwrap_or(false),
+            radar_pad: String::new(),
+            radar_gehaald: f64::NEG_INFINITY,
+            radar_tegels: None,
+            wallboard: wallboard_start,
+            wallboard_feeds: cc
+                .storage
+                .and_then(|st| eframe::get_value(st, "wallboard_feeds"))
+                .unwrap_or_else(|| vec![STANDAARD_FEEDS[0].1.to_string()]),
+            wallboard_items: Vec::new(),
+            wallboard_ticker_sec: cc.storage.and_then(|st| eframe::get_value(st, "wallboard_ticker_sec")).unwrap_or(12.0),
+            wallboard_feed_gehaald: f64::NEG_INFINITY,
+            wallboard_feed_in: String::new(),
+            wallboard_instel: false,
+            wallboard_filter_open: false,
+            streams: cc.storage.and_then(|st| eframe::get_value(st, "streams")).unwrap_or_default(),
+            stream_keuze: None,
+            stream_in_naam: String::new(),
+            stream_in_url: String::new(),
+            thema,
+            html_thema: None,
+        };
+        app.push_capcodes_in = app.push.capcodes.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
+        app.tabel.zichtbaar = cc.storage.and_then(|st| eframe::get_value(st, "tabel_kolommen")).unwrap_or([true; 6]);
+        app.builder.direct = builder_direct;
+        app.herlaad(&cc.egui_ctx);
+        app.haal(&cc.egui_ctx, "/api/helikopters", Inbox::Helis);
+        // Diep-link vanuit een deelpagina: de melding of het incident ophalen en op de kaart openen
+        app.volg_hash(&cc.egui_ctx);
+        luister_hash(&cc.egui_ctx);
+        app
+    }
+
+    /// Nieuwe diep-link in de hash (bij opstart of later gewijzigd)? Dan die melding/dat incident openen.
+    fn volg_hash(&mut self, ctx: &egui::Context) {
+        let nu = diep_uit_hash();
+        if nu == self.diep_hash {
+            return;
+        }
+        self.diep_hash = nu.clone();
+        let Some((incident, id)) = nu else { return };
+        match incident {
+            Some(bid) => self.haal(ctx, &format!("/api/bundel/{}", geo::urlencode(&id)), move |r| {
+                Inbox::Diep { incident: Some(bid.clone()), r }
+            }),
+            None => self.haal(ctx, &format!("/api/melding/{}", geo::urlencode(&id)), move |r: Result<Option<Melding>, String>| {
+                Inbox::Diep { incident: None, r: r.map(|o| o.into_iter().collect()) }
+            }),
+        }
+    }
+
+    fn haal<T: for<'de> Deserialize<'de> + 'static>(
+        &self,
+        ctx: &egui::Context,
+        pad: &str,
+        maak: impl FnOnce(Result<T, String>) -> Inbox + Send + 'static,
+    ) {
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        ehttp::fetch(ehttp::Request::get(format!("{}{pad}", self.basis)), move |r| {
+            let r = r.and_then(|r| {
+                if r.ok {
+                    r.json::<T>().map_err(|e| e.to_string())
+                } else {
+                    Err(format!("{} {}", r.status, r.status_text))
+                }
+            });
+            let _ = tx.send(maak(r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Lijst opnieuw laden (na (her)verbinden of een gewijzigd filter), plus nodes.
+    fn herlaad(&mut self, ctx: &egui::Context) {
+        self.generatie += 1;
+        self.laden = true;
+        self.alles_geladen = false;
+        let generatie = self.generatie;
+        self.haal(ctx, &format!("/api/meldingen?{}", self.filter.query(PAGINA, None, None)), move |r| Inbox::Lijst {
+            generatie,
+            erbij: false,
+            r,
+        });
+        self.haal(ctx, "/api/nodes", Inbox::Nodes);
+    }
+
+    fn meer(&mut self, ctx: &egui::Context) {
+        let Some(laatste) = self.meldingen.last() else { return };
+        self.laden = true;
+        let generatie = self.generatie;
+        let q = self.filter.query(PAGINA, Some(&laatste.tijd), None);
+        self.haal(ctx, &format!("/api/meldingen?{q}"), move |r| Inbox::Lijst { generatie, erbij: true, r });
+    }
+
+    /// Replay: een pagina meldingen van de gekozen dag ophalen (eerste, of de volgende vanaf `voor`).
+    fn replay_pagina(&mut self, ctx: &egui::Context, voor: Option<String>) {
+        let (na, eind) = self.replay.periode();
+        let q = self.filter.query(replay::PAGINA, Some(voor.as_deref().unwrap_or(&eind)), Some(&na));
+        let generatie = self.replay.generatie;
+        self.haal(ctx, &format!("/api/meldingen?{q}"), move |r| Inbox::Replay { generatie, r });
+    }
+
+    fn haal_stats(&mut self, ctx: &egui::Context) {
+        self.stats_gehaald = ctx.input(|i| i.time);
+        self.haal(ctx, &format!("/api/stats?uren={}", self.stats_uren), Inbox::Stats);
+    }
+
+    fn haal_lopend(&mut self, ctx: &egui::Context) {
+        self.lopend_gehaald = ctx.input(|i| i.time);
+        self.haal(ctx, "/api/lopend?minuten=30", Inbox::Lopend);
+    }
+
+    fn verwerk(&mut self, ctx: &egui::Context) {
+        while let Ok(b) = self.rx.try_recv() {
+            match b {
+                Inbox::Lijst { generatie, erbij, r } if generatie == self.generatie => {
+                    self.laden = false;
+                    match r {
+                        Ok(v) => {
+                            self.alles_geladen = v.len() < PAGINA as usize;
+                            if erbij {
+                                // Een eerder ingevoegde diep-link-melding kan ook in een oudere pagina zitten
+                                self.meldingen.extend(v.into_iter().filter(|m| !self.diep_vast.iter().any(|d| d.id == m.id)));
+                            } else {
+                                self.meldingen = v;
+                                voeg_in(&mut self.meldingen, &self.diep_vast);
+                            }
+                            self.fout = None;
+                        }
+                        Err(e) => self.fout = Some(format!("meldingen laden: {e}")),
+                    }
+                }
+                Inbox::Lijst { .. } => {}
+                Inbox::Nodes(Ok(v)) => self.nodes = v.into_iter().map(|n| (n.node.clone(), n)).collect(),
+                Inbox::Nodes(Err(e)) => self.fout = Some(format!("nodes laden: {e}")),
+                Inbox::Stats(r) => match r {
+                    Ok(s) => self.stats = Some(s),
+                    Err(e) => self.fout = Some(format!("statistiek laden: {e}")),
+                },
+                Inbox::Geo(term, u) => self.geo.antwoord(term, u),
+                Inbox::Query(r) => self.query.antwoord(r),
+                Inbox::Builder(r) => self.builder.antwoord(r),
+                Inbox::Helis(Ok(v)) => self.helis = v,
+                Inbox::Helis(Err(_)) => {}
+                Inbox::Lopend(Ok(v)) => self.lopend = v,
+                Inbox::Lopend(Err(e)) => self.fout = Some(format!("lopende incidenten laden: {e}")),
+                Inbox::Feed(Ok(v)) => {
+                    for it in v {
+                        self.wallboard_items.push((it.titel, it.bron, it.inhoud, it.afbeelding));
+                    }
+                }
+                Inbox::Feed(Err(_)) => {}
+                Inbox::Radar(Ok(info)) => {
+                    // Nieuwste echte frame (anders de eerste nowcast); nieuwe tegelbron bij een nieuw pad.
+                    if let Some(f) = info.radar.past.last().or_else(|| info.radar.nowcast.first()) {
+                        if f.path != self.radar_pad {
+                            self.radar_pad = f.path.clone();
+                            self.radar_tegels = Some(maak_radar_tegels(info.host.clone(), f.path.clone(), ctx.clone()));
+                        }
+                    }
+                }
+                Inbox::Radar(Err(_)) => {}
+                Inbox::Diep { incident, r } => match r {
+                    Ok(v) if !v.is_empty() => {
+                        // Ontbrekende meldingen op tijdvolgorde invoegen zodat de kaart ze toont; onthouden, want
+                        // de lijst kan daarna nog (her)laden worden (eerste lading, herverbinden, filter)
+                        voeg_in(&mut self.meldingen, &v);
+                        self.diep_vast = v.clone();
+                        if let Some(p) = v.iter().max_by(|a, b| a.tijd.cmp(&b.tijd)) {
+                            self.selecteer(p.id.clone());
+                            self.tab = Tab::Kaart;
+                        }
+                        if let Some(bid) = incident {
+                            self.open_bundel(ctx, bid);
+                        }
+                    }
+                    Ok(_) => self.fout = Some("incident niet gevonden (misschien al verlopen)".into()),
+                    Err(e) => self.fout = Some(format!("incident laden: {e}")),
+                },
+                Inbox::ApiRun { url, r } => self.api.antwoord(url, r),
+                Inbox::Bundel(id, r) => {
+                    if let Some(b) = self.bundels.iter_mut().find(|b| b.0 == id) {
+                        b.1 = Some(r);
+                    }
+                }
+                Inbox::Replay { generatie, r } if generatie == self.replay.generatie => match r {
+                    Ok(v) => {
+                        if self.replay.pagina(v) {
+                            let voor = self.replay.laatste_tijd();
+                            self.replay_pagina(ctx, voor);
+                        }
+                    }
+                    Err(e) => {
+                        self.replay.laden = false;
+                        self.replay.fout = Some(e);
+                    }
+                },
+                Inbox::Replay { .. } => {}
+            }
+        }
+
+        // WebSocket
+        let nu = ctx.input(|i| i.time);
+        let mut events = Vec::new();
+        let mut opnieuw = None;
+        match &mut self.ws {
+            Verbinding::Bezig(_, rx) | Verbinding::Open(_, rx) => {
+                while let Some(e) = rx.try_recv() {
+                    events.push(e);
+                }
+            }
+            Verbinding::Weg(wanneer, _) if nu >= *wanneer => opnieuw = Some(()),
+            Verbinding::Weg(wanneer, _) => ctx.request_repaint_after(std::time::Duration::from_secs_f64(*wanneer - nu)),
+        }
+        if opnieuw.is_some() {
+            self.ws = verbind(&self.basis, ctx);
+        }
+        for e in events {
+            match e {
+                ewebsock::WsEvent::Opened => {
+                    if let Verbinding::Bezig(s, r) = std::mem::replace(&mut self.ws, Verbinding::Weg(0.0, String::new())) {
+                        self.ws = Verbinding::Open(s, r);
+                    }
+                    // Wat tijdens de onderbreking binnenkwam
+                    self.herlaad(ctx);
+                }
+                ewebsock::WsEvent::Message(ewebsock::WsMessage::Text(t)) => match serde_json::from_str::<LiveEvent>(&t) {
+                    Ok(ev) => self.live(ev, nu),
+                    Err(e) => log::warn!("live: {e}"),
+                },
+                ewebsock::WsEvent::Message(_) => {}
+                ewebsock::WsEvent::Error(e) => self.ws = Verbinding::Weg(nu + 3.0, e),
+                ewebsock::WsEvent::Closed => self.ws = Verbinding::Weg(nu + 3.0, "verbinding gesloten".into()),
+            }
+        }
+    }
+
+    /// Scanner-modus (web): geluid + eventueel voorlezen bij een nieuwe passende melding. Respecteert "in de buurt".
+    #[cfg(target_arch = "wasm32")]
+    fn scanner_alarm(&self, m: &Melding) {
+        if !self.scanner {
+            return;
+        }
+        if self.buurt {
+            if let Some(mij) = self.mijn_positie {
+                match m.locatie.as_ref() {
+                    Some(l) if afstand_km(mij, (l.lat, l.lon)) <= self.buurt_straal_km => {}
+                    _ => return,
+                }
+            }
+        }
+        js_alarm(&m.tekst, self.scanner_spreek);
+    }
+
+    fn live(&mut self, ev: LiveEvent, nu: f64) {
+        match ev {
+            LiveEvent::Hallo { .. } | LiveEvent::Rijen { .. } | LiveEvent::Fout { .. } => {}
+            LiveEvent::Helikopters { lijst } => self.helis = lijst,
+            LiveEvent::Node { status } => {
+                self.nodes.insert(status.node.clone(), status);
+            }
+            LiveEvent::Melding { actie: Actie::Verwijderd, melding } => self.meldingen.retain(|m| m.id != melding.id),
+            LiveEvent::Melding { actie, melding } => {
+                if let Some(m) = self.meldingen.iter_mut().find(|m| m.id == melding.id) {
+                    *m = melding;
+                } else if self.filter.past(&melding) {
+                    if actie == Actie::Nieuw {
+                        self.vers.insert(melding.id.clone(), nu);
+                        #[cfg(target_arch = "wasm32")]
+                        self.scanner_alarm(&melding);
+                    }
+                    let pos = self.meldingen.partition_point(|m| m.tijd > melding.tijd);
+                    self.meldingen.insert(pos, melding);
+                }
+            }
+        }
+        self.vers.retain(|_, t| nu - *t < 30.0);
+    }
+}
+
+/// Korte namen in de URL-hash.
+fn tab_naam(d: &str) -> Option<&'static str> {
+    Some(match d {
+        "live" | "meldingen" => "Meldingen",
+        "lopend" | "bezig" | "nu-bezig" | "nubezig" => "Nu bezig",
+        "tabel" => "Tabel",
+        "query" | "builder" | "querybuilder" | "query-builder" => "Query Builder",
+        "kaart" => "Kaart",
+        "statistiek" | "stats" => "Statistiek",
+        "api" | "docs" => "API",
+        _ => return None,
+    })
+}
+
+/// Regio uit een stuk URL-hash: nummer of (begin van) de naam, zonder spaties (`friesland`, `zaanstreek`,
+/// `amsterdam`, `hollands-midden`).
+fn regio_uit_hash(d: &str) -> Option<u8> {
+    let d = d.trim().to_lowercase().replace([' ', '_'], "-");
+    if d.len() < 4 {
+        return d.parse().ok().filter(|n| (1..=25).contains(n));
+    }
+    regio::alle().find(|(_, n)| n.to_lowercase().replace(' ', "-").starts_with(&d)).map(|r| r.0)
+}
+
+fn url_hash() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(h) = web_sys::window().and_then(|w| w.location().hash().ok()) {
+        return Some(h.trim_start_matches('#').to_lowercase());
+    }
+    None
+}
+
+/// Rauwe URL-hash (hoofdlettergevoelig): nodig voor record-id's in `#melding=`/`#incident=`.
+#[allow(unused)]
+fn url_hash_raw() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(h) = web_sys::window().and_then(|w| w.location().hash().ok()) {
+        return Some(h.trim_start_matches('#').to_string());
+    }
+    None
+}
+
+/// Diep-link uit de hash (zie [`diep_link`]).
+fn diep_uit_hash() -> Option<(Option<String>, String)> {
+    diep_link(&url_hash_raw()?)
+}
+
+/// Web: bij een hashwijziging (link geplakt in een open tabblad) opnieuw tekenen, zodat `ui` de nieuwe
+/// diep-link oppikt; egui tekent anders pas bij de volgende muis-/toetsgebeurtenis.
+#[allow(unused)]
+fn luister_hash(ctx: &egui::Context) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        let ctx = ctx.clone();
+        let f = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || ctx.request_repaint());
+        if let Some(w) = web_sys::window() {
+            let _ = w.add_event_listener_with_callback("hashchange", f.as_ref().unchecked_ref());
+        }
+        f.forget(); // leeft zo lang als de pagina
+    }
+}
+
+/// Smal scherm (telefoon in portret): dan filters achter een knop i.p.v. een vaste zijbalk.
+fn smal(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < 600.0
+}
+
+/// Kaarttegels (PDOK BRT). Op Android gebruikt walkers standaard `rustls-platform-verifier`, die eerst via JNI
+/// geïnitialiseerd moet worden en anders crasht bij de eerste tegel; daarom geven we daar een eigen rustls-config
+/// met webpki-roots mee.
+fn maak_tegels(ctx: egui::Context) -> HttpTiles {
+    let bron = geo::Brt("standaard");
+    #[cfg(target_os = "android")]
+    {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+        let opties = walkers::HttpOptions { tls: Some(tls), ..Default::default() };
+        return HttpTiles::with_options(bron, opties, ctx);
+    }
+    #[cfg(not(target_os = "android"))]
+    HttpTiles::new(bron, ctx)
+}
+
+/// Tegelbron voor de RainViewer-radarlaag (zelfde TLS-afhandeling als `maak_tegels`).
+fn maak_radar_tegels(host: String, pad: String, ctx: egui::Context) -> HttpTiles {
+    let bron = geo::Radar { host, pad };
+    #[cfg(target_os = "android")]
+    {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+        let opties = walkers::HttpOptions { tls: Some(tls), ..Default::default() };
+        return HttpTiles::with_options(bron, opties, ctx);
+    }
+    #[cfg(not(target_os = "android"))]
+    HttpTiles::new(bron, ctx)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = window, js_name = p2000Deel)]
+    fn js_deel(url: &str);
+    #[wasm_bindgen(js_namespace = window, js_name = p2000VolgLocatie)]
+    fn js_volg_locatie();
+    #[wasm_bindgen(js_namespace = window, js_name = p2000PosLat)]
+    fn js_pos_lat() -> f64;
+    #[wasm_bindgen(js_namespace = window, js_name = p2000PosLon)]
+    fn js_pos_lon() -> f64;
+    #[wasm_bindgen(js_namespace = window, js_name = p2000Alarm)]
+    fn js_alarm(tekst: &str, spreek: bool);
+    #[wasm_bindgen(js_namespace = window, js_name = p2000Klok)]
+    fn js_klok() -> String;
+    #[wasm_bindgen(js_namespace = window, js_name = p2000Fullscreen)]
+    fn js_fullscreen();
+    #[wasm_bindgen(js_namespace = window, js_name = p2000Video)]
+    fn js_video(url: &str, x: f32, y: f32, w: f32, h: f32);
+    #[wasm_bindgen(js_namespace = window, js_name = p2000VideoHide)]
+    fn js_video_hide();
+}
+
+/// Afstand in kilometers tussen twee (lat, lon)-punten (haversine).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn afstand_km(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let r = 6371.0_f64;
+    let (la1, la2) = (a.0.to_radians(), b.0.to_radians());
+    let dla = (b.0 - a.0).to_radians();
+    let dlo = (b.1 - a.1).to_radians();
+    let h = (dla / 2.0).sin().powi(2) + la1.cos() * la2.cos() * (dlo / 2.0).sin().powi(2);
+    2.0 * r * h.sqrt().asin()
+}
+
+/// Deelt een link: op het web via het deelmenu/klembord (`window.p2000Deel`), native via het klembord.
+fn deel_link(ctx: &egui::Context, url: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
+        js_deel(url);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    ctx.copy_text(url.to_string());
+}
+
+fn web_basis() -> String {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(o) = web_sys::window().and_then(|w| w.location().origin().ok()) {
+        return o;
+    }
+    "http://127.0.0.1:8080".into()
+}
+
+fn verbind(basis: &str, ctx: &egui::Context) -> Verbinding {
+    let url = format!("{}/api/live", basis.replacen("http", "ws", 1));
+    let ctx = ctx.clone();
+    match ewebsock::connect_with_wakeup(url, ewebsock::Options::default(), move || ctx.request_repaint()) {
+        Ok((s, r)) => Verbinding::Bezig(s, r),
+        Err(e) => Verbinding::Weg(f64::NEG_INFINITY, e),
+    }
+}
+
+pub fn tijd_kort(rfc: &str) -> String {
+    let Ok(t) = DateTime::parse_from_rfc3339(rfc) else { return rfc.to_string() };
+    let t = t.with_timezone(&Local);
+    if t.date_naive() == Local::now().date_naive() {
+        t.format("%H:%M:%S").to_string()
+    } else {
+        t.format("%d-%m %H:%M").to_string()
+    }
+}
+
+fn leeftijd_s(rfc: &str) -> Option<i64> {
+    let t = DateTime::parse_from_rfc3339(rfc).ok()?;
+    Some((Utc::now() - t.with_timezone(&Utc)).num_seconds())
+}
+
+/// Zet `data-thema` op `<html>` (CSS-variabelen in index.html) en de kleur van de adresbalk.
+#[cfg(target_arch = "wasm32")]
+fn html_thema(donker: bool) {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+    if let Some(html) = doc.document_element() {
+        let _ = html.set_attribute("data-thema", if donker { "donker" } else { "licht" });
+    }
+    if let Ok(Some(meta)) = doc.query_selector("meta[name=theme-color]") {
+        let _ = meta.set_attribute("content", if donker { "#1b1b1b" } else { "#f6f6f6" });
+    }
+}
+
+/// Tekstkleur die leesbaar blijft op de achtergrond: in het lichte thema worden felle kleuren (geel
+/// ambulance, groen "live", amber labels) donkerder gemaakt; in het donkere thema blijft de kleur gelijk.
+pub fn leesbaar(ui: &egui::Ui, kleur: Color32) -> Color32 {
+    leesbaar_op(ui.visuals().dark_mode, kleur)
+}
+
+pub fn leesbaar_op(donker: bool, kleur: Color32) -> Color32 {
+    if donker {
+        return kleur;
+    }
+    let l = (0.299 * kleur.r() as f32 + 0.587 * kleur.g() as f32 + 0.114 * kleur.b() as f32) / 255.0;
+    const MAX: f32 = 0.42;
+    if l <= MAX {
+        return kleur;
+    }
+    let f = MAX / l;
+    Color32::from_rgb((kleur.r() as f32 * f) as u8, (kleur.g() as f32 * f) as u8, (kleur.b() as f32 * f) as u8)
+}
+
+/// Amber voor labels (soort incident, kopjes).
+pub fn amber(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::from_rgb(230, 190, 110) } else { Color32::from_rgb(150, 90, 0) }
+}
+
+/// Achtergrond waar een verse melding even naartoe kleurt.
+pub fn vers_kleur(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::from_rgb(90, 70, 20) } else { Color32::from_rgb(255, 215, 120) }
+}
+
+/// Gekleurde statusstip (getekend: `●` zit niet in de meegeleverde fonts).
+pub fn stip(ui: &mut egui::Ui, kleur: Color32) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.5, kleur);
+    r
+}
+
+fn badge(ui: &mut egui::Ui, tekst: &str, kleur: Color32) {
+    let tekstkleur = if kleur.r() as u32 + kleur.g() as u32 + kleur.b() as u32 > 450 { Color32::BLACK } else { Color32::WHITE };
+    egui::Frame::new()
+        .fill(kleur)
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(5, 1))
+        .show(ui, |ui| ui.label(RichText::new(tekst).color(tekstkleur).small().strong()));
+}
+
+/// Markers op de kaart; klik selecteert een melding.
+/// Lijnen van de posten (kazernes/standplaatsen) van de eenheden naar het incident van de gekozen melding.
+struct Posten {
+    lijnen: Vec<(Position, Position, String)>,
+}
+
+impl Plugin for Posten {
+    fn run(self: Box<Self>, ui: &mut egui::Ui, _: &egui::Response, projector: &Projector, _: &MapMemory) {
+        let painter = ui.painter();
+        let kleur = Color32::from_rgb(255, 210, 90);
+        for (post, doel, naam) in &self.lijnen {
+            let (a, b) = (projector.project(*post).to_pos2(), projector.project(*doel).to_pos2());
+            painter.add(egui::Shape::dashed_line(&[a, b], egui::Stroke::new(2.0, kleur), 8.0, 5.0));
+            painter.circle(a, 5.0, Color32::from_rgb(40, 40, 40), egui::Stroke::new(2.0, kleur));
+            painter.text(a + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, naam, egui::FontId::proportional(12.0), kleur);
+        }
+    }
+}
+
+/// Helikopters (ADS-B): ruitje met koerslijn, naam en hoogte.
+struct Helis {
+    lijst: Vec<Heli>,
+}
+
+impl Plugin for Helis {
+    fn run(self: Box<Self>, ui: &mut egui::Ui, _: &egui::Response, projector: &Projector, _: &MapMemory) {
+        let painter = ui.painter();
+        let kleur = Color32::from_rgb(120, 200, 255);
+        for h in &self.lijst {
+            let p = projector.project(lon_lat(h.lon, h.lat)).to_pos2();
+            if let Some(k) = h.koers {
+                let a = (k as f32).to_radians();
+                painter.line_segment([p, p + egui::vec2(a.sin(), -a.cos()) * 22.0], egui::Stroke::new(2.0, kleur));
+            }
+            let r = 7.0;
+            let ruit = vec![p + egui::vec2(0.0, -r), p + egui::vec2(r, 0.0), p + egui::vec2(0.0, r), p + egui::vec2(-r, 0.0)];
+            painter.add(egui::Shape::convex_polygon(ruit, kleur, egui::Stroke::new(1.5, Color32::BLACK)));
+            let hoogte = h.hoogte_ft.map(|f| format!(" · {} m", (f * 0.3048).round())).unwrap_or_default();
+            let tekst = format!("🚁 {}{hoogte}", h.naam());
+            let pos = p + egui::vec2(10.0, 4.0);
+            let galley = painter.layout_no_wrap(tekst, egui::FontId::proportional(12.0), kleur);
+            painter.rect_filled(egui::Rect::from_min_size(pos, galley.size()).expand(2.0), 3.0, Color32::from_black_alpha(170));
+            painter.galley(pos, galley, kleur);
+        }
+    }
+}
+
+/// Afstand in km tussen twee punten (haversine).
+fn km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let (f1, f2) = (lat1.to_radians(), lat2.to_radians());
+    let (df, dl) = ((lat2 - lat1).to_radians(), (lon2 - lon1).to_radians());
+    let a = (df / 2.0).sin().powi(2) + f1.cos() * f2.cos() * (dl / 2.0).sin().powi(2);
+    12_742.0 * a.sqrt().asin()
+}
+
+/// Kleur voor de warmtekaart: doorzichtig → blauw → groen → geel → rood, met oplopende dekking.
+fn warmte_kleur(t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return Color32::TRANSPARENT;
+    }
+    // Vijf stops voor een vloeiende regenboog-achtige ramp.
+    let stops = [
+        (0.0f32, (40u8, 70, 200)),   // blauw (laag)
+        (0.30, (40, 180, 120)),      // groen
+        (0.55, (230, 220, 40)),      // geel
+        (0.78, (240, 140, 20)),      // oranje
+        (1.0, (220, 30, 30)),        // rood (hoog)
+    ];
+    let mut kleur = stops[stops.len() - 1].1;
+    for w in stops.windows(2) {
+        let (t0, c0) = w[0];
+        let (t1, c1) = w[1];
+        if t <= t1 {
+            let u = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
+            kleur = (
+                (c0.0 as f32 + (c1.0 as f32 - c0.0 as f32) * u) as u8,
+                (c0.1 as f32 + (c1.1 as f32 - c0.1 as f32) * u) as u8,
+                (c0.2 as f32 + (c1.2 as f32 - c0.2 as f32) * u) as u8,
+            );
+            break;
+        }
+    }
+    // Alpha snel oplopend vanaf nul, zodat randen zacht uitvloeien.
+    let a = (t.sqrt() * 205.0).clamp(0.0, 205.0) as u8;
+    Color32::from_rgba_unmultiplied(kleur.0, kleur.1, kleur.2, a)
+}
+
+/// Warmtekaart: dichtheid van meldingen als vloeiende waas. We bouwen een laag-resolutie intensiteitsbeeld
+/// (gaussian-gespreid) en laten de GPU dat met lineaire interpolatie uitvergroten → zachte, ronde blobs.
+struct Warmtekaart<'a> {
+    punten: Vec<Position>,
+    tex: &'a mut Option<egui::TextureHandle>,
+}
+
+impl Plugin for Warmtekaart<'_> {
+    fn run(self: Box<Self>, ui: &mut egui::Ui, response: &egui::Response, projector: &Projector, _: &MapMemory) {
+        let rect = response.rect;
+        let schaal = 8.0_f32; // 1 textuurpixel = 8 schermpixels; lin+upscaling maakt het glad
+        let w = (rect.width() / schaal).ceil() as usize;
+        let h = (rect.height() / schaal).ceil() as usize;
+        if w < 2 || h < 2 {
+            return;
+        }
+        // Gaussian-kernel (straal 5 textuurpixels ≈ 40 px blob-straal) voor zachte overgangen.
+        const R: isize = 5;
+        let sig2 = 2.0 * 2.6_f32 * 2.6;
+        let mut kern = [[0f32; (2 * R + 1) as usize]; (2 * R + 1) as usize];
+        for dy in -R..=R {
+            for dx in -R..=R {
+                kern[(dy + R) as usize][(dx + R) as usize] = (-((dx * dx + dy * dy) as f32) / sig2).exp();
+            }
+        }
+        let mut veld = vec![0f32; w * h];
+        for pos in &self.punten {
+            let p = projector.project(*pos).to_pos2();
+            if !rect.contains(p) {
+                continue;
+            }
+            let cx = ((p.x - rect.left()) / schaal) as isize;
+            let cy = ((p.y - rect.top()) / schaal) as isize;
+            for dy in -R..=R {
+                for dx in -R..=R {
+                    let (x, y) = (cx + dx, cy + dy);
+                    if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                        veld[y as usize * w + x as usize] += kern[(dy + R) as usize][(dx + R) as usize];
+                    }
+                }
+            }
+        }
+        let max = veld.iter().copied().fold(0.0f32, f32::max);
+        if max <= 0.0 {
+            return;
+        }
+        let pixels: Vec<Color32> = veld.iter().map(|&v| warmte_kleur((v / max).powf(0.55))).collect();
+        let beeld = egui::ColorImage { size: [w, h], pixels, source_size: egui::vec2(w as f32, h as f32) };
+        let tex = ui.ctx().load_texture("warmtekaart", beeld, egui::TextureOptions::LINEAR);
+        ui.painter().image(
+            tex.id(),
+            rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        *self.tex = Some(tex); // levend houden tot het frame getekend is
+    }
+}
+
+struct Markers<'a> {
+    punten: Vec<(Position, Color32, String, bool)>,
+    klik: &'a mut Option<String>,
+}
+
+impl Plugin for Markers<'_> {
+    fn run(self: Box<Self>, ui: &mut egui::Ui, response: &egui::Response, projector: &Projector, _: &MapMemory) {
+        let painter = ui.painter();
+        let muis = response.hover_pos();
+        let mut beste: Option<(f32, &String)> = None;
+        // Geselecteerde als laatste, zodat hij bovenop ligt
+        let mut punten: Vec<_> = self.punten.iter().collect();
+        punten.sort_by_key(|p| p.3);
+        for (pos, kleur, id, sel) in punten {
+            let p = projector.project(*pos).to_pos2();
+            let r = if *sel { 9.0 } else { 6.0 };
+            painter.circle(p, r, *kleur, egui::Stroke::new(if *sel { 3.0 } else { 1.5 }, Color32::BLACK));
+            if let Some(m) = muis {
+                let d = m.distance(p);
+                if d < r + 4.0 && beste.is_none_or(|(bd, _)| d < bd) {
+                    beste = Some((d, id));
+                }
+            }
+        }
+        if response.clicked() {
+            if let Some((_, id)) = beste {
+                *self.klik = Some(id.clone());
+            }
+        }
+    }
+}
+
+impl App {
+    fn kopbalk(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(RichText::new("P2000").strong());
+            let (kleur, tekst) = match &self.ws {
+                Verbinding::Open(..) => (Color32::from_rgb(60, 200, 90), "live".to_string()),
+                Verbinding::Bezig(..) => (Color32::from_rgb(235, 170, 30), "verbinden…".to_string()),
+                Verbinding::Weg(_, e) => (Color32::from_rgb(220, 50, 50), format!("offline ({e})")),
+            };
+            stip(ui, kleur).on_hover_text("WebSocket /api/live");
+            ui.label(tekst);
+            ui.separator();
+            match self.weergave {
+                Weergave::Tabbladen => {
+                    for (t, naam) in TABS {
+                        ui.selectable_value(&mut self.tab, t, naam);
+                    }
+                }
+                Weergave::Vensters => {
+                    for (t, naam) in TABS {
+                        let mut open = self.vensters.contains(&t);
+                        if ui.toggle_value(&mut open, naam).changed() {
+                            self.vensters.retain(|v| *v != t);
+                            if open {
+                                self.vensters.push(t);
+                            }
+                        }
+                    }
+                }
+            }
+            ui.separator();
+            let (andere, naam, uitleg) = match self.weergave {
+                Weergave::Tabbladen => (Weergave::Vensters, "🗗 Vensters", "Losse vensters naast elkaar"),
+                Weergave::Vensters => (Weergave::Tabbladen, "🗖 Tabbladen", "Eén scherm per tabblad"),
+            };
+            if ui.button(naam).on_hover_text(uitleg).clicked() {
+                self.weergave = andere;
+            }
+            if ui.button("📺 Wallboard").on_hover_text("Schermvullende weergave voor een wandscherm (narrowcasting)").clicked() {
+                self.wallboard = true;
+            }
+            let (volgende, icoon, uitleg) = match self.thema {
+                egui::ThemePreference::System => (egui::ThemePreference::Light, "💻", "Thema: volgt het systeem (klik: licht)"),
+                egui::ThemePreference::Light => (egui::ThemePreference::Dark, "☀", "Thema: licht (klik: donker)"),
+                egui::ThemePreference::Dark => (egui::ThemePreference::System, "🌙", "Thema: donker (klik: systeem)"),
+            };
+            if ui.button(icoon).on_hover_text(uitleg).clicked() {
+                self.thema = volgende;
+                ui.ctx().set_theme(volgende);
+            }
+            // Filters: op de telefoon een zwevend venster, op brede schermen een inklapbare zijbalk
+            if self.weergave == Weergave::Tabbladen && matches!(self.tab, Tab::Live | Tab::Kaart | Tab::Tabel) {
+                ui.separator();
+                if smal(ui.ctx()) {
+                    ui.toggle_value(&mut self.filters_venster, "⚙ Filters");
+                } else {
+                    let mut aan = !self.filters_dicht;
+                    if ui.toggle_value(&mut aan, "⚙ Filters").on_hover_text("filterzijbalk tonen/verbergen").changed() {
+                        self.filters_dicht = !aan;
+                    }
+                }
+            }
+            // Pushmeldingen alleen op de native Android-app (de web-PWA heeft zijn eigen 🔔-knop).
+            if cfg!(target_os = "android") {
+                ui.separator();
+                ui.toggle_value(&mut self.push_venster, "🔔 Push").on_hover_text("Welke meldingen een telefoonmelding geven");
+            }
+            ui.separator();
+            for n in self.nodes.values() {
+                let online = n.serial_connected && leeftijd_s(&n.updated_at).is_some_and(|s| s < NODE_TIMEOUT_S);
+                let kleur = if online { Color32::from_rgb(60, 200, 90) } else { Color32::from_rgb(220, 50, 50) };
+                let mut info = format!("laatste status {}\n{} berichten sinds start", tijd_kort(&n.updated_at), n.messages_total);
+                if let Some(r) = n.rssi {
+                    info += &format!("\nRSSI {r:.1} dBm");
+                }
+                if let Some(v) = n.vbat {
+                    info += &format!("\naccu decoder {v:.2} V");
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    stip(ui, kleur);
+                    ui.label(RichText::new(&n.node).color(leesbaar(ui, kleur)));
+                })
+                .response
+                .on_hover_text(info);
+            }
+        });
+    }
+
+    fn filters(&mut self, ui: &mut egui::Ui) {
+        let voor = self.filter.clone();
+        ui.add(egui::TextEdit::singleline(&mut self.filter.zoek).hint_text("zoeken… (a b = en, a | b = of)").desired_width(f32::INFINITY))
+            .on_hover_text(ZOEK_UITLEG);
+        ui.add_space(4.0);
+        ui.label(RichText::new("Discipline").strong());
+        for d in DISCIPLINES {
+            let mut aan = self.filter.disciplines.iter().any(|x| x == d);
+            let tekst = RichText::new(format!("■ {d}")).color(leesbaar(ui, discipline_kleur(d)));
+            if ui.checkbox(&mut aan, tekst).changed() {
+                self.filter.disciplines.retain(|x| x != d);
+                if aan {
+                    self.filter.disciplines.push(d.to_string());
+                }
+            }
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new("Prioriteit").strong());
+        for (p, naam) in PRIOS {
+            let mut aan = self.filter.prios.contains(&p);
+            if ui.checkbox(&mut aan, RichText::new(naam).color(leesbaar(ui, prio_kleur(p)))).changed() {
+                self.filter.prios.retain(|x| *x != p);
+                if aan {
+                    self.filter.prios.push(p);
+                }
+            }
+        }
+        ui.add_space(4.0);
+        let kop = match self.filter.regios.as_slice() {
+            [] => "Regio: alle".to_string(),
+            [r] => format!("Regio: {}", regio::naam(*r)),
+            v => format!("Regio: {} gekozen", v.len()),
+        };
+        egui::CollapsingHeader::new(RichText::new(kop).strong()).id_salt("regio_filter").default_open(true).show(ui, |ui| {
+            if ui.small_button("alle regio's").clicked() {
+                self.filter.regios.clear();
+            }
+            for (n, naam) in regio::alle() {
+                let mut aan = self.filter.regios.contains(&n);
+                if ui.checkbox(&mut aan, naam).changed() {
+                    self.filter.regios.retain(|x| *x != n);
+                    if aan {
+                        self.filter.regios.push(n);
+                        self.filter.regios.sort_unstable();
+                    }
+                }
+            }
+        });
+        let kop = match self.filter.incidenten.as_slice() {
+            [] => "Soort: alle".to_string(),
+            [s] => format!("Soort: {}", p2000_model::incident::soort_naam(s)),
+            v => format!("Soort: {} gekozen", v.len()),
+        };
+        egui::CollapsingHeader::new(RichText::new(kop).strong()).id_salt("soort_filter").show(ui, |ui| {
+            if ui.small_button("alle soorten").clicked() {
+                self.filter.incidenten.clear();
+            }
+            for (code, naam) in p2000_model::incident::soorten() {
+                let mut aan = self.filter.incidenten.iter().any(|x| x == code);
+                if ui.checkbox(&mut aan, naam).changed() {
+                    self.filter.incidenten.retain(|x| x != code);
+                    if aan {
+                        self.filter.incidenten.push(code.to_string());
+                    }
+                }
+            }
+        });
+        ui.checkbox(&mut self.filter.testen, "testoproepen tonen");
+        ui.add_space(8.0);
+        if ui.button("Alles tonen").clicked() {
+            self.filter = Filter::default();
+        }
+
+        // --- Opgeslagen filters ---
+        ui.add_space(8.0);
+        ui.separator();
+        ui.label(RichText::new("Opgeslagen filters").strong());
+        let mut laad = None;
+        let mut verwijder = None;
+        for (i, (naam, _)) in self.filter_presets.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.button(naam).clicked() {
+                    laad = Some(i);
+                }
+                if ui.small_button("✕").on_hover_text("verwijderen").clicked() {
+                    verwijder = Some(i);
+                }
+            });
+        }
+        if let Some(i) = verwijder {
+            self.filter_presets.remove(i);
+        }
+        if let Some(f) = laad.and_then(|i| self.filter_presets.get(i)).map(|(_, f)| f.clone()) {
+            self.filter = f;
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.preset_naam).hint_text("naam…").desired_width(110.0));
+            let kan = !self.preset_naam.trim().is_empty();
+            if ui.add_enabled(kan, egui::Button::new("Bewaar")).clicked() {
+                let naam = self.preset_naam.trim().to_string();
+                self.filter_presets.retain(|(n, _)| n != &naam);
+                self.filter_presets.push((naam, self.filter.clone()));
+                self.preset_naam.clear();
+            }
+        });
+
+        // --- Web-extra's: in de buurt + scanner (alleen in de browser) ---
+        #[cfg(target_arch = "wasm32")]
+        {
+            ui.add_space(8.0);
+            ui.separator();
+            if ui
+                .checkbox(&mut self.buurt, "📍 In de buurt")
+                .on_hover_text("alleen meldingen binnen een straal van je locatie")
+                .changed()
+                && self.buurt
+            {
+                self.buurt_gestart = false; // (her)start de geolocatie
+            }
+            if self.buurt {
+                ui.add(egui::Slider::new(&mut self.buurt_straal_km, 1.0..=50.0).text("km").step_by(1.0));
+                match self.mijn_positie {
+                    Some((la, lo)) => {
+                        ui.label(RichText::new(format!("locatie: {la:.3}, {lo:.3}")).weak());
+                    }
+                    None => {
+                        ui.label(RichText::new("wachten op locatie… (toestaan in de browser)").weak());
+                    }
+                }
+            }
+            ui.add_space(4.0);
+            ui.checkbox(&mut self.scanner, "🔊 Scanner (geluid bij nieuwe melding)");
+            if self.scanner {
+                ui.checkbox(&mut self.scanner_spreek, "ook hardop voorlezen");
+            }
+        }
+
+        // --- RSS-feed van precies deze filters (eenvoudiger dan de Query Builder) ---
+        ui.add_space(8.0);
+        ui.separator();
+        ui.toggle_value(&mut self.rss_tonen, "📡 RSS van deze filters")
+            .on_hover_text("feedlink voor een RSS-lezer met de filters hierboven (zoeken, discipline, prio, regio, soort)");
+        if self.rss_tonen {
+            let q = self.filter.query(0, None, None);
+            let q: Vec<&str> = q.split('&').filter(|d| !d.starts_with("limit=")).collect();
+            let url = if q.is_empty() { format!("{}/api/rss", self.basis) } else { format!("{}/api/rss?{}", self.basis, q.join("&")) };
+            ui.horizontal(|ui| {
+                if ui.button("📋 Kopieer link").clicked() {
+                    ui.ctx().copy_text(url.clone());
+                }
+                ui.hyperlink_to("openen", &url);
+            });
+            ui.add(egui::Label::new(RichText::new(&url).monospace().small().weak()).wrap());
+            #[cfg(target_arch = "wasm32")]
+            if self.buurt {
+                ui.label(RichText::new("let op: \"in de buurt\" zit niet in de feed").small().weak());
+            }
+        }
+
+        if self.filter != voor {
+            self.filter_gewijzigd = Some(ui.input(|i| i.time));
+        }
+    }
+
+    /// Instellingen voor de native pushmeldingen: welke meldingen een notificatie op de telefoon geven.
+    fn push_instellingen(&mut self, ui: &mut egui::Ui) {
+        let voor = self.push.clone();
+        ui.label(
+            RichText::new("Je krijgt een melding op je telefoon bij nieuwe oproepen die passen. De app hoeft niet open te staan.")
+                .weak(),
+        );
+        ui.add_space(8.0);
+
+        ui.label(RichText::new("Disciplines").strong());
+        ui.label(RichText::new("niets aangevinkt = alle disciplines").weak());
+        for d in DISCIPLINES {
+            let mut aan = self.push.disciplines.iter().any(|x| x == d);
+            let tekst = RichText::new(format!("■ {d}")).color(leesbaar(ui, discipline_kleur(d)));
+            if ui.checkbox(&mut aan, tekst).changed() {
+                self.push.disciplines.retain(|x| x != d);
+                if aan {
+                    self.push.disciplines.push(d.to_string());
+                }
+            }
+        }
+        ui.add_space(8.0);
+
+        ui.label(RichText::new("Vanaf prioriteit").strong());
+        for (p, naam) in [(1u8, "alleen prio 1 (A1/P1)"), (2, "prio 1 en 2"), (3, "alle meldingen")] {
+            ui.radio_value(&mut self.push.prio, p, naam);
+        }
+        ui.add_space(8.0);
+
+        ui.label(RichText::new("Bevat tekst").strong());
+        ui.label(RichText::new("alleen meldingen met deze tekst, bijv. amstelveen of boelelaan (leeg = alles)").weak());
+        ui.add(egui::TextEdit::singleline(&mut self.push.tekst).hint_text("bijv. amstelveen").desired_width(f32::INFINITY));
+        ui.add_space(8.0);
+
+        ui.checkbox(&mut self.push.opschaling, "⚠ Altijd bij grote inzet")
+            .on_hover_text("GRIP, (zeer) grote brand, middelbrand, MMT/traumaheli — ongeacht de filters hierboven");
+        ui.add_space(8.0);
+
+        ui.label(RichText::new("Volg eenheden (capcodes)").strong());
+        ui.label(RichText::new("altijd melden bij deze capcodes, bijv. je eigen kazerne (komma-gescheiden, leeg = uit)").weak());
+        if ui.add(egui::TextEdit::singleline(&mut self.push_capcodes_in).hint_text("bijv. 120101, 302231").desired_width(f32::INFINITY)).changed() {
+            self.push.capcodes = self
+                .push_capcodes_in
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| s.parse::<u32>().ok())
+                .collect();
+        }
+        ui.add_space(8.0);
+
+        let kop = match self.push.regios.as_slice() {
+            [] => "Regio: heel Nederland".to_string(),
+            [r] => format!("Regio: {}", regio::naam(*r)),
+            v => format!("Regio: {} gekozen", v.len()),
+        };
+        egui::CollapsingHeader::new(RichText::new(kop).strong()).id_salt("push_regio").default_open(true).show(ui, |ui| {
+            if ui.small_button("heel Nederland").clicked() {
+                self.push.regios.clear();
+            }
+            for (n, naam) in regio::alle() {
+                let mut aan = self.push.regios.contains(&n);
+                if ui.checkbox(&mut aan, naam).changed() {
+                    self.push.regios.retain(|x| *x != n);
+                    if aan {
+                        self.push.regios.push(n);
+                        self.push.regios.sort_unstable();
+                    }
+                }
+            }
+        });
+
+        if self.push != voor {
+            self.push_opslaan();
+        }
+    }
+
+    /// Bewaart het pushfilter en meldt het (met het FCM-token) opnieuw aan bij de server. Alleen op Android.
+    #[cfg(target_os = "android")]
+    fn push_opslaan(&self) {
+        let Some(dir) = android_files_dir() else { return };
+        if let Ok(json) = serde_json::to_string(&self.push) {
+            let _ = std::fs::write(dir.join("push_filter.json"), json);
+        }
+        let token = std::fs::read_to_string(dir.join("fcm_token.txt")).unwrap_or_default().trim().to_string();
+        if token.is_empty() {
+            log::warn!("pushfilter opgeslagen, maar nog geen FCM-token beschikbaar");
+            return;
+        }
+        let body = serde_json::json!({
+            "token": token,
+            "regios": self.push.regios,
+            "disciplines": self.push.disciplines,
+            "prio": self.push.prio,
+            "tekst": self.push.tekst.trim(),
+            "capcodes": self.push.capcodes,
+            "opschaling": self.push.opschaling,
+        })
+        .to_string();
+        let mut req = ehttp::Request::post(format!("{}/api/fcm/aanmelden", self.basis), body.into_bytes());
+        // Vervang de headers: `post` zet standaard text/plain, en de server verwacht application/json.
+        req.headers = ehttp::Headers::new(&[("Accept", "*/*"), ("Content-Type", "application/json")]);
+        ehttp::fetch(req, move |r| match r {
+            Ok(res) if res.ok => log::info!("pushfilter bijgewerkt"),
+            Ok(res) => log::warn!("pushfilter: {} {}", res.status, res.status_text),
+            Err(e) => log::warn!("pushfilter versturen: {e}"),
+        });
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn push_opslaan(&self) {}
+
+    /// Android: als een getikte pushmelding een melding-id heeft achtergelaten (open_melding.txt, door de
+    /// Kotlin-trampoline), die melding ophalen en openen — net als een deel-deeplink in de webversie.
+    #[cfg(target_os = "android")]
+    fn open_wachtende_melding(&mut self, ctx: &egui::Context) {
+        let Some(dir) = android_files_dir() else { return };
+        let pad = dir.join("open_melding.txt");
+        let Ok(id) = std::fs::read_to_string(&pad) else { return };
+        let _ = std::fs::remove_file(&pad);
+        let id = id.trim().to_string();
+        if id.is_empty() {
+            return;
+        }
+        log::info!("pushmelding openen: {id}");
+        self.haal(ctx, &format!("/api/melding/{}", geo::urlencode(&id)), move |r: Result<Option<Melding>, String>| {
+            Inbox::Diep { incident: None, r: r.map(|o| o.into_iter().collect()) }
+        });
+    }
+
+    fn lijst(&mut self, ui: &mut egui::Ui) {
+        let mut bundel_open: Option<String> = None;
+        let nu = ui.input(|i| i.time);
+        let mut klik = None;
+        let mut popup = None;
+        let mut gedeeld = false;
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for m in &self.meldingen {
+                // "In de buurt" (web): afstand tot de eigen locatie; buiten de straal overslaan.
+                #[cfg(target_arch = "wasm32")]
+                let afstand = if self.buurt {
+                    self.mijn_positie.and_then(|mij| m.locatie.as_ref().map(|l| afstand_km(mij, (l.lat, l.lon))))
+                } else {
+                    None
+                };
+                #[cfg(target_arch = "wasm32")]
+                if self.buurt && self.mijn_positie.is_some() {
+                    match afstand {
+                        Some(d) if d <= self.buurt_straal_km => {}
+                        _ => continue,
+                    }
+                }
+                let sel = self.geselecteerd.as_deref() == Some(&m.id);
+                let vers = self.vers.get(&m.id).map(|t| (1.0 - (nu - t) / 30.0).clamp(0.0, 1.0) as f32);
+                let mut fill = ui.visuals().faint_bg_color;
+                if let Some(v) = vers {
+                    fill = fill.lerp_to_gamma(vers_kleur(ui), v * 0.8);
+                    ui.ctx().request_repaint();
+                }
+                if sel {
+                    fill = ui.visuals().selection.bg_fill.gamma_multiply(0.5);
+                }
+                let r = egui::Frame::new()
+                    .fill(fill)
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin { left: 10, right: 8, top: 6, bottom: 6 })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(tijd_kort(&m.tijd)).monospace());
+                            badge(ui, &m.discipline, discipline_kleur(&m.discipline));
+                            if m.prio != Prio::Unknown {
+                                badge(ui, m.prio.as_str(), prio_kleur(m.prio));
+                            }
+                            if let Some(a) = adres(&m.tekst) {
+                                if ui.small_button("🗺").on_hover_text(format!("kaart: {}", a.tekst())).clicked() {
+                                    popup = Some((m.clone(), a));
+                                }
+                            }
+                            if let Some(p) = &m.plaats {
+                                ui.label(RichText::new(p).strong());
+                            }
+                            #[cfg(target_arch = "wasm32")]
+                            if let Some(d) = afstand {
+                                ui.label(RichText::new(format!("📍 {d:.1} km")).small().weak());
+                            }
+                            if let Some(l) = m.locatie.as_ref().filter(|l| !l.gemeente.is_empty() && m.plaats.as_deref() != Some(l.gemeente.as_str())) {
+                                ui.label(RichText::new(format!("gem. {}", l.gemeente)).small())
+                                    .on_hover_text(format!("{} ({})", l.naam, l.precisie));
+                            }
+                            if let Some(i) = &m.incident {
+                                ui.label(RichText::new(p2000_model::incident::soort_naam(i)).small().strong().color(amber(ui)));
+                            }
+                            if let (Some(b), Some(n)) = (&m.bundel, m.bundel_n.filter(|n| *n >= 2)) {
+                                if ui.small_button(format!("🔗 {n}")).on_hover_text(format!("incident: {n} meldingen op deze plek")).clicked() {
+                                    bundel_open = Some(b.clone());
+                                }
+                            }
+                            if let Some(z) = &m.ziekenhuis {
+                                ui.label(RichText::new(format!("→ {z}")).small()).on_hover_text("bestemming (ziekenhuis)");
+                            }
+                            if ui.small_button("🔗 deel").on_hover_text("deel deze melding (link met kaartje)").clicked() {
+                                deel_link(ui.ctx(), &format!("{}/melding/{}", self.basis, m.id));
+                                gedeeld = true;
+                            }
+                            if let Some(r) = m.regio {
+                                ui.label(RichText::new(regio::naam(r)).small().weak())
+                                    .on_hover_text("veiligheidsregio (afgeleid uit plaats of eenheidsnummer)");
+                            }
+                            if m.beschadigd {
+                                ui.label(RichText::new("⚠ bitfouten").small().weak());
+                            }
+                        });
+                        // De tekst is het klikdoel om de melding te selecteren (knoppen in de kopregel blijven zo
+                        // zelf aanklikbaar; een kaart-brede klik zou die opslokken).
+                        if ui
+                            .add(egui::Label::new(RichText::new(&m.tekst).size(15.0)).sense(egui::Sense::click()))
+                            .on_hover_text("klik om te selecteren (posten → incident op de kaart)")
+                            .clicked()
+                        {
+                            klik = Some(m.id.clone());
+                        }
+                        if let Some(w) = &m.weer {
+                            ui.label(RichText::new(format!("🌦 {}", w.kort())).small().weak())
+                                .on_hover_text(format!("weer bij binnenkomst (Open-Meteo); windstoten {:.0} km/u", w.windstoten_kmh));
+                        }
+                        // Eenheden (capcode.nl) met omschrijving; overige capcodes kaal
+                        for e in &m.eenheden {
+                            ui.label(RichText::new(format!("▸ {}", e.kort())).small())
+                                .on_hover_text(format!("{} · {} · capcode.nl", e.discipline, e.regio));
+                        }
+                        let kaal: Vec<String> = m
+                            .capcodes
+                            .iter()
+                            .filter(|c| !m.eenheden.iter().any(|e| e.capcode == **c))
+                            .map(|c| format!("{c:07}"))
+                            .collect();
+                        let mut onder = kaal.join(" ");
+                        if !onder.is_empty() {
+                            onder += "  ·  ";
+                        }
+                        onder += &m.nodes.join(", ");
+                        if let Some(r) = m.rssi {
+                            onder += &format!("  ·  {r:.0} dBm");
+                        }
+                        ui.label(RichText::new(onder).small().weak());
+                    });
+                // Gekleurde streep links
+                let rect = r.response.rect;
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height())),
+                    egui::CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 },
+                    discipline_kleur(&m.discipline),
+                );
+                ui.add_space(4.0);
+            }
+            ui.add_space(6.0);
+            if self.laden {
+                ui.spinner();
+            } else if self.meldingen.is_empty() {
+                ui.label("Geen meldingen.");
+            } else if !self.alles_geladen && ui.button("Meer laden").clicked() {
+                klik = Some(String::new());
+            }
+        });
+        if let Some((m, a)) = popup {
+            open_popup(&mut self.popups, &m, a);
+        }
+        if gedeeld {
+            self.deel_tijd = Some(nu);
+        }
+        if let Some(b) = bundel_open {
+            self.open_bundel(ui.ctx(), b);
+        }
+        match klik {
+            Some(id) if id.is_empty() => self.meer(ui.ctx()),
+            Some(id) => self.selecteer(id),
+            None => {}
+        }
+    }
+
+    fn open_bundel(&mut self, ctx: &egui::Context, id: String) {
+        if !self.bundels.iter().any(|b| b.0 == id) {
+            self.bundels.push((id.clone(), None));
+            let pad = format!("/api/bundel/{}", geo::urlencode(&id));
+            self.haal(ctx, &pad, move |r| Inbox::Bundel(id, r));
+        }
+    }
+
+    /// Incidentvensters: tijdlijn van alle meldingen in een bundel.
+    fn bundelvensters(&mut self, ctx: &egui::Context) {
+        let mut dicht = Vec::new();
+        for (i, (id, inhoud)) in self.bundels.iter().enumerate() {
+            let mut open = true;
+            let n = inhoud.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, |v| v.len());
+            egui::Window::new(format!("🔗 Incident ({n} meldingen)"))
+                .id(egui::Id::unique(("p2000-bundel", id.as_str())))
+                .open(&mut open)
+                .default_size([520.0, 360.0])
+                .default_pos([200.0 + 30.0 * i as f32, 120.0 + 30.0 * i as f32])
+                .show(ctx, |ui| match inhoud {
+                    None => {
+                        ui.spinner();
+                    }
+                    Some(Err(e)) => {
+                        ui.label(format!("laden mislukt: {e}"));
+                    }
+                    Some(Ok(v)) => {
+                        let tijd = |m: &Melding| DateTime::parse_from_rfc3339(&m.tijd).ok();
+                        if let (Some(a), Some(b)) = (v.first().and_then(tijd), v.last().and_then(tijd)) {
+                            let mut caps: Vec<u32> = v.iter().flat_map(|m| m.capcodes.iter().copied()).collect();
+                            caps.sort_unstable();
+                            caps.dedup();
+                            let plek = v.iter().find_map(|m| m.locatie.as_ref()).map_or(String::new(), |l| l.naam.clone());
+                            ui.label(RichText::new(format!("{plek} · duur {} min · {} capcodes", (b - a).num_minutes(), caps.len())).strong());
+                        }
+                        ui.separator();
+                        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                            for m in v {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(tijd_kort(&m.tijd)).monospace());
+                                    badge(ui, &m.discipline, discipline_kleur(&m.discipline));
+                                    if let Some(s) = &m.incident {
+                                        ui.label(RichText::new(p2000_model::incident::soort_naam(s)).small().strong());
+                                    }
+                                });
+                                ui.label(&m.tekst);
+                                for e in &m.eenheden {
+                                    ui.label(RichText::new(format!("▸ {}", e.kort())).small().weak());
+                                }
+                                ui.add_space(6.0);
+                            }
+                        });
+                    }
+                });
+            if !open {
+                dicht.push(id.clone());
+            }
+        }
+        self.bundels.retain(|b| !dicht.contains(&b.0));
+    }
+
+    fn selecteer(&mut self, id: String) {
+        if let Some(pos) =
+            self.meldingen.iter().find(|m| m.id == id).and_then(|m| geo::positie(m, &self.geo))
+        {
+            self.kaart.center_at(pos);
+            if self.kaart.zoom() < 12.0 {
+                let _ = self.kaart.set_zoom(13.0);
+            }
+        }
+        self.geselecteerd = Some(id);
+    }
+
+    fn kaart(&mut self, ui: &mut egui::Ui) {
+        let punten: Vec<_>;
+        let zonder;
+        if self.replay.aan {
+            if self.replay.herladen && !self.replay.laden {
+                self.replay.begin_laden();
+                self.replay_pagina(ui.ctx(), None);
+            }
+            self.replay.stap(ui.input(|i| i.stable_dt).min(0.1) as f64);
+            if self.replay.speelt {
+                ui.ctx().request_repaint();
+            }
+            // Adressen opzoeken in afspeelvolgorde
+            let termen: Vec<String> = self.replay.komend().filter_map(geo::nog_zoeken).collect();
+            self.geo.vraag(termen.into_iter(), &self.tx, ui.ctx());
+            punten = self
+                .replay
+                .zichtbaar()
+                .filter_map(|(m, vers)| {
+                    let p = geo::positie(m, &self.geo)?;
+                    let kleur = discipline_kleur(&m.discipline).gamma_multiply(0.25 + 0.75 * vers);
+                    Some((p, kleur, m.id.clone(), self.geselecteerd.as_deref() == Some(&m.id)))
+                })
+                .collect();
+            zonder = self.replay.meldingen.iter().filter(|m| !geo::plaatsbaar(&m.1)).count();
+        } else {
+            // Geocoding voor de zichtbare meldingen (nieuwste eerst)
+            let termen: Vec<String> = self.meldingen.iter().filter_map(geo::nog_zoeken).collect();
+            self.geo.vraag(termen.into_iter(), &self.tx, ui.ctx());
+            punten = self
+                .meldingen
+                .iter()
+                .filter_map(|m| {
+                    let p = geo::positie(m, &self.geo)?;
+                    Some((p, discipline_kleur(&m.discipline), m.id.clone(), self.geselecteerd.as_deref() == Some(&m.id)))
+                })
+                .collect();
+            zonder = self.meldingen.len() - punten.len();
+        }
+        // Posten → incident van de gekozen melding (uit de lijst of de replay)
+        let gekozen = self.geselecteerd.as_ref().and_then(|id| {
+            self.meldingen.iter().find(|m| &m.id == id).or_else(|| self.replay.meldingen.iter().map(|m| &m.1).find(|m| &m.id == id))
+        });
+        let mut lijnen: Vec<(Position, Position, String)> = Vec::new();
+        if let Some((m, doel)) = gekozen.and_then(|m| Some((m, geo::positie(m, &self.geo)?))) {
+            for e in &m.eenheden {
+                if let Some(p) = &e.post {
+                    if !lijnen.iter().any(|l| l.2 == p.plaats) {
+                        lijnen.push((lon_lat(p.lon, p.lat), doel, p.plaats.clone()));
+                    }
+                }
+            }
+        }
+        // Buienradar-overlay: periodiek het nieuwste radarframe ophalen.
+        if self.buienradar && ui.input(|i| i.time) - self.radar_gehaald > 300.0 {
+            self.haal_radar(ui.ctx());
+        }
+        let mut klik = None;
+        let nl = lon_lat(5.29, 52.13);
+        let mut map = Map::new(Some(&mut self.tegels), &mut self.kaart, nl);
+        if self.buienradar {
+            if let Some(r) = self.radar_tegels.as_mut() {
+                map = map.with_layer(r, 0.7);
+            }
+        }
+        let map = map
+            .with_plugin(Grenzen { laag: self.kaartlaag, nadruk: self.filter.regios.clone() })
+            .with_plugin(Posten { lijnen })
+            .with_plugin(Helis { lijst: if self.helis_tonen { self.helis.clone() } else { Vec::new() } });
+        // Warmtekaart vervangt de losse markers (anders te druk); anders de gewone markers.
+        if self.warmtekaart {
+            let warm_punten: Vec<Position> = punten.iter().map(|p| p.0).collect();
+            ui.add(map.with_plugin(Warmtekaart { punten: warm_punten, tex: &mut self.warmte_tex }));
+        } else {
+            ui.add(map.with_plugin(Markers { punten, klik: &mut klik }));
+        }
+        let rect = ui.min_rect();
+        // Keuze voor de grenzenlaag, onder het label linksboven
+        egui::Area::new(egui::Id::unique("p2000-kaartlaag"))
+            .fixed_pos(rect.left_top() + egui::vec2(8.0, 32.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).inner_margin(6).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Kaart:").small());
+                        ui.selectable_value(&mut self.replay.aan, false, RichText::new("live").small());
+                        ui.selectable_value(&mut self.replay.aan, true, RichText::new("replay").small())
+                            .on_hover_text("een dag terugkijken, met de filters van de lijst");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Grenzen:").small());
+                        for (l, naam) in Laag::ALLE {
+                            ui.selectable_value(&mut self.kaartlaag, l, RichText::new(naam).small());
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.helis_tonen, RichText::new(format!("🚁 helikopters ({})", self.helis.len())).small())
+                            .on_hover_text("live via ADS-B; traumaheli's, politie en kustwacht als ze een transponder uitzenden");
+                        ui.hyperlink_to(RichText::new("ADS-B: adsb.lol (ODbL)").small().weak(), "https://adsb.lol");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.warmtekaart, RichText::new("🔥 warmtekaart").small())
+                            .on_hover_text("dichtheid van de zichtbare meldingen als gekleurde waas");
+                        ui.checkbox(&mut self.buienradar, RichText::new("🌧 buienradar").small())
+                            .on_hover_text("neerslagradar (RainViewer) als overlay");
+                    });
+                    if self.replay.aan {
+                        ui.separator();
+                        self.replay.ticker(ui, discipline_kleur);
+                    }
+                });
+            });
+        if self.replay.aan {
+            // Bedieningsbalk onderaan
+            let breedte = (rect.width() - 24.0).clamp(280.0, 720.0);
+            egui::Area::new(egui::Id::unique("p2000-replay"))
+                .fixed_pos(egui::pos2(rect.center().x - breedte / 2.0, rect.bottom() - 112.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).inner_margin(8).show(ui, |ui| {
+                        ui.set_width(breedte - 16.0);
+                        self.replay.bediening(ui, zonder);
+                    });
+                });
+        } else {
+            ui.put(
+                egui::Rect::from_min_size(rect.left_top() + egui::vec2(8.0, 8.0), egui::vec2(260.0, 20.0)),
+                egui::Label::new(
+                    RichText::new(format!("{zonder} meldingen zonder adres niet op de kaart"))
+                        .small()
+                        .background_color(ui.visuals().extreme_bg_color),
+                ),
+            );
+        }
+        if let Some(id) = klik {
+            self.geselecteerd = Some(id);
+        }
+        // Details van de geselecteerde melding
+        let gekozen = self.geselecteerd.as_ref().and_then(|id| {
+            self.meldingen.iter().find(|m| &m.id == id).or_else(|| self.replay.meldingen.iter().map(|m| &m.1).find(|m| &m.id == id))
+        });
+        if let Some(m) = gekozen {
+            egui::Window::new(RichText::new(format!("{} · {}", tijd_kort(&m.tijd), m.discipline)).color(leesbaar(ui, discipline_kleur(&m.discipline))))
+                .id(egui::Id::unique("p2000-melding"))
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 8.0))
+                .collapsible(false)
+                .resizable(false)
+                .default_width(320.0)
+                .show(ui.ctx(), |ui| {
+                    ui.label(&m.tekst);
+                    for e in &m.eenheden {
+                        ui.label(RichText::new(format!("▸ {}", e.kort())).small());
+                    }
+                    if m.incident.as_deref() == Some("traumaheli") {
+                        let dichtst = geo::positie(m, &self.geo).and_then(|d| {
+                            self.helis
+                                .iter()
+                                .map(|h| (km(d.y(), d.x(), h.lat, h.lon), h))
+                                .min_by(|a, b| a.0.total_cmp(&b.0))
+                        });
+                        match dichtst {
+                            Some((d, h)) => ui.label(RichText::new(format!("🚁 dichtstbijzijnde heli: {} op {d:.0} km", h.naam())).small()),
+                            None => ui.label(RichText::new("🚁 geen helikopter met ADS-B in de lucht").small().weak()),
+                        };
+                    }
+                    let kaal: Vec<String> = m.capcodes.iter().filter(|c| !m.eenheden.iter().any(|e| e.capcode == **c)).map(|c| format!("{c:07}")).collect();
+                    if !kaal.is_empty() {
+                        ui.label(RichText::new(kaal.join(" ")).small().weak());
+                    }
+                });
+        }
+    }
+
+    fn statistiek(&mut self, ui: &mut egui::Ui) {
+        let nu = ui.input(|i| i.time);
+        ui.horizontal(|ui| {
+            ui.label("Periode:");
+            for (u, naam) in [(24, "24 uur"), (24 * 7, "7 dagen"), (24 * 30, "30 dagen")] {
+                if ui.selectable_label(self.stats_uren == u, naam).clicked() {
+                    self.stats_uren = u;
+                    self.stats_gehaald = f64::NEG_INFINITY;
+                }
+            }
+        });
+        if nu - self.stats_gehaald > 60.0 {
+            self.haal_stats(ui.ctx());
+        }
+        let Some(s) = &self.stats else {
+            ui.spinner();
+            return;
+        };
+        // In een verticale scroll zodat de grafiek onderaan ook op een smal (telefoon)scherm bereikbaar blijft.
+        let mut kies_regio = None;
+        let mut kies_incident = None;
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.heading(format!("{} meldingen", s.totaal));
+            ui.add_space(6.0);
+            let max = s.per_discipline.iter().map(|t| t.aantal).max().unwrap_or(1).max(1);
+            egui::Grid::new("per_discipline").num_columns(3).show(ui, |ui| {
+                for t in &s.per_discipline {
+                    ui.label(RichText::new(&t.sleutel).color(leesbaar(ui, discipline_kleur(&t.sleutel))));
+                    ui.add(
+                        egui::ProgressBar::new(t.aantal as f32 / max as f32)
+                            .fill(discipline_kleur(&t.sleutel))
+                            .desired_width(240.0),
+                    );
+                    ui.label(t.aantal.to_string());
+                    ui.end_row();
+                }
+            });
+            if !s.per_regio.is_empty() {
+                ui.add_space(10.0);
+                ui.label(RichText::new("Per veiligheidsregio").strong())
+                    .on_hover_text("zonder testoproepen en meldingen zonder herkenbare regio; klik om te filteren");
+                let max = s.per_regio.iter().map(|t| t.aantal).max().unwrap_or(1).max(1);
+                egui::Grid::new("per_regio").num_columns(3).show(ui, |ui| {
+                    for t in &s.per_regio {
+                        let Ok(n) = t.sleutel.parse::<u8>() else { continue };
+                        if ui.link(regio::naam(n)).clicked() {
+                            kies_regio = Some(n);
+                        }
+                        ui.add(egui::ProgressBar::new(t.aantal as f32 / max as f32).desired_width(240.0));
+                        ui.label(t.aantal.to_string());
+                        ui.end_row();
+                    }
+                });
+            }
+            if !s.per_incident.is_empty() {
+                ui.add_space(10.0);
+                ui.label(RichText::new("Per soort incident").strong()).on_hover_text("zonder testoproepen; klik om te filteren");
+                let max = s.per_incident.iter().map(|t| t.aantal).max().unwrap_or(1).max(1);
+                egui::Grid::new("per_incident").num_columns(3).show(ui, |ui| {
+                    for t in &s.per_incident {
+                        if ui.link(p2000_model::incident::soort_naam(&t.sleutel)).clicked() {
+                            kies_incident = Some(t.sleutel.clone());
+                        }
+                        ui.add(egui::ProgressBar::new(t.aantal as f32 / max as f32).desired_width(240.0).fill(Color32::from_rgb(200, 150, 70)));
+                        ui.label(t.aantal.to_string());
+                        ui.end_row();
+                    }
+                });
+            }
+            ui.add_space(10.0);
+            ui.label(RichText::new("Per uur (UTC)").strong());
+            let bars: Vec<egui_plot::Bar> = s
+                .per_uur
+                .iter()
+                .enumerate()
+                .map(|(i, t)| egui_plot::Bar::new(i as f64, t.aantal as f64).name(&t.sleutel).width(0.8))
+                .collect();
+            let labels: Vec<String> = s.per_uur.iter().map(|t| t.sleutel.replace('T', " ") + "h").collect();
+            egui_plot::Plot::new("per_uur")
+                .height(260.0)
+                .allow_scroll(false)
+                .allow_zoom(false)
+                .allow_drag(false)
+                .auto_bounds(egui::Vec2b::TRUE) // elke keer opnieuw passend (anders onthoudt de plot grenzen van een andere periode → rare as)
+                .include_y(0.0)
+                .x_axis_formatter(move |m, _| labels.get(m.value as usize).cloned().unwrap_or_default())
+                .show(ui, |p| p.bar_chart(egui_plot::BarChart::new("meldingen", bars).color(Color32::from_rgb(90, 140, 230))));
+
+            // Heatmap dag × uur: wanneer is het druk (UTC).
+            if s.per_dag_uur.len() == 168 && s.per_dag_uur.iter().any(|&x| x > 0) {
+                ui.add_space(12.0);
+                ui.label(RichText::new("Druk per dag × uur (UTC)").strong());
+                let max = (*s.per_dag_uur.iter().max().unwrap_or(&1)).max(1) as f32;
+                let dagen = ["ma", "di", "wo", "do", "vr", "za", "zo"];
+                let (cel, gap, labelw, headerh) = (13.0_f32, 2.0_f32, 26.0_f32, 14.0_f32);
+                let w = labelw + 24.0 * (cel + gap);
+                let h = headerh + 7.0 * (cel + gap);
+                let (resp, painter) = ui.allocate_painter(egui::vec2(w, h), egui::Sense::hover());
+                let o = resp.rect.min;
+                let zwak = ui.visuals().weak_text_color();
+                let tk = ui.visuals().text_color();
+                for u in (0..24).step_by(3) {
+                    let x = o.x + labelw + u as f32 * (cel + gap);
+                    painter.text(egui::pos2(x, o.y), egui::Align2::LEFT_TOP, format!("{u}"), egui::FontId::proportional(9.0), zwak);
+                }
+                for (di, naam) in dagen.iter().enumerate() {
+                    let y = o.y + headerh + di as f32 * (cel + gap);
+                    painter.text(egui::pos2(o.x, y + 1.0), egui::Align2::LEFT_TOP, *naam, egui::FontId::proportional(9.0), tk);
+                    for u in 0..24usize {
+                        let v = s.per_dag_uur[di * 24 + u];
+                        let t = (v as f32 / max).clamp(0.0, 1.0).powf(0.6);
+                        let kleur = if ui.visuals().dark_mode {
+                            Color32::from_rgb((25.0 + t * 65.0) as u8, (35.0 + t * 110.0) as u8, (45.0 + t * 195.0) as u8)
+                        } else {
+                            Color32::from_rgb((230.0 - t * 200.0) as u8, (236.0 - t * 146.0) as u8, (245.0 - t * 45.0) as u8)
+                        };
+                        let x = o.x + labelw + u as f32 * (cel + gap);
+                        let r = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(cel, cel));
+                        painter.rect_filled(r, 2.0, kleur);
+                    }
+                }
+                if let Some(p) = resp.hover_pos() {
+                    let u = ((p.x - o.x - labelw) / (cel + gap)).floor() as i32;
+                    let di = ((p.y - o.y - headerh) / (cel + gap)).floor() as i32;
+                    if (0..24).contains(&u) && (0..7).contains(&di) {
+                        let v = s.per_dag_uur[di as usize * 24 + u as usize];
+                        resp.on_hover_text(format!("{} {:02}:00 (UTC) — {v} melding(en)", dagen[di as usize], u));
+                    }
+                }
+            }
+        });
+        if let Some(n) = kies_regio {
+            self.filter.regios = vec![n];
+            self.filter_gewijzigd = Some(nu);
+            self.tab = Tab::Live;
+        }
+        if let Some(k) = kies_incident {
+            self.filter.incidenten = vec![k];
+            self.filter_gewijzigd = Some(nu);
+            self.tab = Tab::Live;
+        }
+    }
+    /// "Nu bezig": incidenten met activiteit in de laatste 30 min, grote inzetten bovenaan.
+    fn lopend_scherm(&mut self, ui: &mut egui::Ui) {
+        let nu = ui.input(|i| i.time);
+        if nu - self.lopend_gehaald > 20.0 {
+            self.haal_lopend(ui.ctx());
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(20));
+        }
+        ui.horizontal(|ui| {
+            ui.heading(format!("{} lopend", self.lopend.len()));
+            ui.label(RichText::new("laatste 30 min").weak());
+            if self.lopend_gehaald > f64::NEG_INFINITY && ui.small_button("↻").on_hover_text("nu verversen").clicked() {
+                self.haal_lopend(ui.ctx());
+            }
+        });
+        ui.add_space(4.0);
+        // Grote inzetten eerst, daarbinnen nieuwste activiteit eerst (de lijst is al nieuwste-eerst).
+        let mut volgorde: Vec<usize> = (0..self.lopend.len()).collect();
+        volgorde.sort_by_key(|&i| !self.lopend[i].groot);
+        let mut klik_bundel = None;
+        let mut klik_sel = None;
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for &idx in &volgorde {
+                let z = &self.lopend[idx];
+                let m = &z.laatste;
+                let fill = if z.groot {
+                    if ui.visuals().dark_mode { Color32::from_rgb(70, 30, 30) } else { Color32::from_rgb(255, 218, 212) }
+                } else {
+                    ui.visuals().faint_bg_color
+                };
+                let r = egui::Frame::new()
+                    .fill(fill)
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin { left: 10, right: 8, top: 6, bottom: 6 })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            if z.groot {
+                                badge(ui, "GROTE INZET", Color32::from_rgb(220, 70, 60));
+                            }
+                            ui.label(RichText::new(tijd_kort(&m.tijd)).monospace())
+                                .on_hover_text(format!("begonnen {}", tijd_kort(&z.begin)));
+                            for d in &z.disciplines {
+                                badge(ui, d, discipline_kleur(d));
+                            }
+                            if m.prio != Prio::Unknown {
+                                badge(ui, m.prio.as_str(), prio_kleur(m.prio));
+                            }
+                            if let Some(p) = &m.plaats {
+                                ui.label(RichText::new(p).strong());
+                            } else if let Some(l) = m.locatie.as_ref().filter(|l| !l.woonplaats.is_empty()) {
+                                ui.label(RichText::new(&l.woonplaats).strong());
+                            }
+                            if let Some(i) = &m.incident {
+                                ui.label(RichText::new(p2000_model::incident::soort_naam(i)).small().strong().color(amber(ui)));
+                            }
+                        });
+                        ui.label(RichText::new(&m.tekst).size(14.0));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            ui.label(RichText::new(format!("{} eenheden", z.capcodes_n)).small().weak())
+                                .on_hover_text("verschillende capcodes over alle meldingen van dit incident");
+                            if z.meldingen_n >= 2 {
+                                if ui.small_button(format!("🔗 {} meldingen", z.meldingen_n)).clicked() {
+                                    klik_bundel = Some(z.id.clone());
+                                }
+                            }
+                            if m.locatie.is_some() && ui.small_button("🗺 kaart").clicked() {
+                                klik_sel = Some(m.id.clone());
+                            }
+                        });
+                    });
+                let rect = r.response.rect;
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height())),
+                    egui::CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 },
+                    discipline_kleur(z.disciplines.first().map_or("onbekend", |d| d.as_str())),
+                );
+                ui.add_space(4.0);
+            }
+            if self.lopend.is_empty() {
+                ui.add_space(6.0);
+                ui.label(if self.lopend_gehaald > f64::NEG_INFINITY { "Even rustig: geen lopende incidenten." } else { "Laden…" });
+            }
+        });
+        if let Some(b) = klik_bundel {
+            self.open_bundel(ui.ctx(), b);
+        }
+        if let Some(id) = klik_sel {
+            self.selecteer(id);
+            self.tab = Tab::Kaart;
+        }
+    }
+
+    /// RainViewer-radarinfo ophalen (extern, niet via onze server) voor de buienradar-overlay.
+    fn haal_radar(&mut self, ctx: &egui::Context) {
+        self.radar_gehaald = ctx.input(|i| i.time);
+        let (tx, ctx2) = (self.tx.clone(), ctx.clone());
+        ehttp::fetch(ehttp::Request::get("https://api.rainviewer.com/public/weather-maps.json"), move |r| {
+            let r = r.and_then(|r| {
+                if r.ok {
+                    r.json::<RadarInfo>().map_err(|e| e.to_string())
+                } else {
+                    Err(format!("{} {}", r.status, r.status_text))
+                }
+            });
+            let _ = tx.send(Inbox::Radar(r));
+            ctx2.request_repaint();
+        });
+    }
+
+    /// Externe feeds (RSS/Atom) via de server-proxy ophalen voor de wallboard-ticker.
+    fn haal_feeds(&mut self, ctx: &egui::Context) {
+        self.wallboard_feed_gehaald = ctx.input(|i| i.time);
+        self.wallboard_items.clear();
+        for url in self.wallboard_feeds.clone() {
+            let pad = format!("/api/feed?url={}", geo::urlencode(&url));
+            self.haal(ctx, &pad, Inbox::Feed);
+        }
+    }
+
+    /// Klok (tijd, datum) voor de wallboard; op het web uit de browser, anders leeg.
+    fn klok(&self) -> (String, String) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let s = js_klok();
+            let (t, d) = s.split_once('|').unwrap_or(("", ""));
+            return (t.to_string(), d.to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        (String::new(), String::new())
+    }
+
+    /// Wallboard-/narrowcasting-weergave: schermvullend, grote tekst, zelf-verversend.
+    fn wallboard_scherm(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let nu = ui.input(|i| i.time);
+        if nu - self.lopend_gehaald > 20.0 {
+            self.haal_lopend(&ctx);
+        }
+        if !self.wallboard_feeds.is_empty() && nu - self.wallboard_feed_gehaald > 300.0 {
+            self.haal_feeds(&ctx);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(1)); // klok + ticker lopen
+
+        let breed = ui.available_width() > 900.0;
+        let (tijd, datum) = self.klok();
+
+        egui::Panel::top("wb_kop").show(ui, |ui| {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if !tijd.is_empty() {
+                    ui.label(RichText::new(&tijd).size(40.0).strong());
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(&datum).size(16.0).weak());
+                    });
+                }
+                ui.add_space(16.0);
+                let (kleur, tekst) = match &self.ws {
+                    Verbinding::Open(..) => (Color32::from_rgb(60, 200, 90), "live".to_string()),
+                    Verbinding::Bezig(..) => (Color32::from_rgb(235, 170, 30), "verbinden…".to_string()),
+                    Verbinding::Weg(_, e) => (Color32::from_rgb(220, 50, 50), format!("offline ({e})")),
+                };
+                stip(ui, kleur);
+                ui.label(RichText::new(format!("P2000 {tekst}")).size(22.0).strong());
+                ui.add_space(16.0);
+                ui.label(RichText::new(format!("🔴 {} nu bezig", self.lopend.len())).size(20.0).color(if ui.visuals().dark_mode { Color32::from_rgb(230, 120, 120) } else { Color32::from_rgb(180, 30, 30) }));
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(RichText::new("✕").size(20.0)).on_hover_text("wallboard sluiten").clicked() {
+                        self.wallboard = false;
+                    }
+                    if ui.button(RichText::new("⛶").size(20.0)).on_hover_text("volledig scherm").clicked() {
+                        #[cfg(target_arch = "wasm32")]
+                        js_fullscreen();
+                    }
+                    if ui.button(RichText::new("⚙").size(20.0)).on_hover_text("feeds beheren").clicked() {
+                        self.wallboard_instel = !self.wallboard_instel;
+                    }
+                    if ui.button(RichText::new("🔎").size(20.0)).on_hover_text("filter op de wallboard").clicked() {
+                        self.wallboard_filter_open = !self.wallboard_filter_open;
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let namen: Vec<String> = self.streams.iter().map(|(n, _)| n.clone()).collect();
+                        ui.menu_button(RichText::new("📺").size(20.0), |ui| {
+                            if ui.button("uit").clicked() {
+                                self.stream_keuze = None;
+                            }
+                            for (i, naam) in namen.iter().enumerate() {
+                                if ui.button(naam).clicked() {
+                                    self.stream_keuze = Some(i);
+                                }
+                            }
+                            if namen.is_empty() {
+                                ui.label(RichText::new("voeg streams toe in ⚙").weak());
+                            }
+                        })
+                        .response
+                        .on_hover_text("livestream tonen");
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        });
+
+        if self.wallboard_instel {
+            let mut open = true;
+            egui::Window::new("📰 Feeds voor de wallboard").open(&mut open).default_width(460.0).vscroll(true).show(ui.ctx(), |ui| {
+                let mut gewijzigd = false;
+                ui.horizontal(|ui| {
+                    ui.label("Ticker wisselt elke");
+                    ui.add(egui::Slider::new(&mut self.wallboard_ticker_sec, 3.0..=60.0).step_by(1.0).suffix(" s"));
+                });
+                ui.add_space(6.0);
+                ui.separator();
+                ui.label(RichText::new("Standaardfeeds").strong());
+                for (naam, url) in STANDAARD_FEEDS {
+                    let mut aan = self.wallboard_feeds.iter().any(|f| f.as_str() == url);
+                    if ui.checkbox(&mut aan, naam).changed() {
+                        self.wallboard_feeds.retain(|f| f.as_str() != url);
+                        if aan {
+                            self.wallboard_feeds.push(url.to_string());
+                        }
+                        gewijzigd = true;
+                    }
+                }
+                ui.add_space(8.0);
+                ui.separator();
+                ui.label(RichText::new("Eigen feeds (RSS/Atom-URL)").strong());
+                let eigen: Vec<String> =
+                    self.wallboard_feeds.iter().filter(|f| !STANDAARD_FEEDS.iter().any(|(_, u)| *u == f.as_str())).cloned().collect();
+                for f in eigen {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("✕").clicked() {
+                            self.wallboard_feeds.retain(|x| x != &f);
+                            gewijzigd = true;
+                        }
+                        ui.label(RichText::new(&f).weak());
+                    });
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.wallboard_feed_in).hint_text("https://…/rss").desired_width(300.0));
+                    if ui.button("Toevoegen").clicked() && self.wallboard_feed_in.trim().starts_with("http") {
+                        let u = self.wallboard_feed_in.trim().to_string();
+                        if !self.wallboard_feeds.contains(&u) {
+                            self.wallboard_feeds.push(u);
+                        }
+                        self.wallboard_feed_in.clear();
+                        gewijzigd = true;
+                    }
+                });
+                if gewijzigd {
+                    self.wallboard_feed_gehaald = f64::NEG_INFINITY; // meteen opnieuw ophalen
+                }
+
+                // --- Livestreams (web): YouTube-live, embed-URL of .m3u8 ---
+                ui.add_space(10.0);
+                ui.separator();
+                ui.label(RichText::new("📺 Livestreams").strong());
+                ui.label(RichText::new("YouTube-live-URL, een embed-URL of een .m3u8 (HLS). Kies met de 📺-knop.").weak());
+                let mut verwijder = None;
+                for (i, (naam, url)) in self.streams.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("✕").clicked() {
+                            verwijder = Some(i);
+                        }
+                        ui.label(naam);
+                        ui.label(RichText::new(url).weak().small());
+                    });
+                }
+                if let Some(i) = verwijder {
+                    self.streams.remove(i);
+                    if self.stream_keuze == Some(i) {
+                        self.stream_keuze = None;
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.stream_in_naam).hint_text("naam").desired_width(100.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.stream_in_url).hint_text("https://… of .m3u8").desired_width(240.0));
+                    if ui.button("Toevoegen").clicked() && self.stream_in_url.trim().starts_with("http") {
+                        let naam = if self.stream_in_naam.trim().is_empty() { format!("stream {}", self.streams.len() + 1) } else { self.stream_in_naam.trim().to_string() };
+                        self.streams.push((naam, self.stream_in_url.trim().to_string()));
+                        self.stream_in_naam.clear();
+                        self.stream_in_url.clear();
+                    }
+                });
+            });
+            if !open {
+                self.wallboard_instel = false;
+            }
+        }
+        if self.wallboard_filter_open {
+            let mut open = true;
+            let scherm = ui.ctx().content_rect();
+            egui::Window::new("🔎 Filter op de wallboard")
+                .open(&mut open)
+                .default_size([360.0, scherm.height() * 0.8])
+                .vscroll(true)
+                .show(ui.ctx(), |ui| self.filters(ui));
+            if !open {
+                self.wallboard_filter_open = false;
+            }
+        }
+
+        // Livestream in een zwevend, versleepbaar venster; de HTML-video ligt over de inhoud (web-only).
+        #[cfg(target_arch = "wasm32")]
+        {
+            let toon = self.stream_keuze.and_then(|i| self.streams.get(i).cloned());
+            if self.stream_keuze.is_some() && toon.is_none() {
+                self.stream_keuze = None;
+            }
+            if let Some((naam, url)) = toon {
+                let mut open = true;
+                let scherm = ui.ctx().content_rect();
+                let ir = egui::Window::new(format!("📺 {naam}"))
+                    .open(&mut open)
+                    .default_size([480.0, 300.0])
+                    .default_pos([(scherm.width() - 500.0).max(20.0), 80.0])
+                    .resizable(true)
+                    .show(ui.ctx(), |ui| {
+                        let r = ui.available_rect_before_wrap();
+                        ui.allocate_rect(r, egui::Sense::hover());
+                        r
+                    });
+                match ir.and_then(|x| x.inner) {
+                    Some(r) => js_video(&url, r.min.x, r.min.y, r.width().max(1.0), r.height().max(1.0)),
+                    None => js_video_hide(),
+                }
+                if !open {
+                    self.stream_keuze = None;
+                    js_video_hide();
+                }
+            } else {
+                js_video_hide();
+            }
+        }
+
+        if breed {
+            egui::Panel::right("wb_kaart").resizable(false).exact_size(ui.available_width() * 0.42).show(ui, |ui| {
+                // Gewone kaart: warmtekaart/buienradar zijn via de knoppen op de kaart zelf aan/uit te zetten.
+                self.kaart(ui);
+            });
+        }
+        if !self.wallboard_items.is_empty() {
+            egui::Panel::bottom("wb_ticker").resizable(true).default_size(150.0).show(ui, |ui| {
+                let sec = self.wallboard_ticker_sec.max(3.0);
+                let i = ((nu / sec) as usize) % self.wallboard_items.len();
+                let (titel, bron, inhoud, afb) = self.wallboard_items[i].clone();
+                let aantal = self.wallboard_items.len();
+                let basis = self.basis.clone();
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    ui.add_space(6.0);
+                    ui.horizontal_top(|ui| {
+                        if !afb.is_empty() {
+                            // Via de eigen proxy (geen CORS); loaders zijn in new() geïnstalleerd.
+                            let url = format!("{basis}/api/img?url={}", geo::urlencode(&afb));
+                            ui.add(egui::Image::new(url).fit_to_exact_size(egui::vec2(150.0, 100.0)).corner_radius(6.0));
+                            ui.add_space(10.0);
+                        }
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(format!("📰 {bron}  ·  {}/{aantal}", i + 1)).size(15.0).weak());
+                            ui.label(RichText::new(&titel).size(24.0).strong());
+                            if !inhoud.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(&inhoud).size(18.0));
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                });
+            });
+        }
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                for m in &self.meldingen {
+                    let vers = self.vers.get(&m.id).map(|t| (1.0 - (nu - t) / 30.0).clamp(0.0, 1.0) as f32);
+                    if vers.is_some() {
+                        ui.ctx().request_repaint();
+                    }
+                    let mut fill = ui.visuals().faint_bg_color;
+                    if let Some(v) = vers {
+                        fill = fill.lerp_to_gamma(vers_kleur(ui), v * 0.9);
+                    }
+                    egui::Frame::new().fill(fill).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(tijd_kort(&m.tijd)).monospace().size(22.0));
+                            ui.label(RichText::new(format!(" {} ", m.discipline)).size(20.0).strong().background_color(discipline_kleur(&m.discipline)).color(Color32::BLACK));
+                            if m.prio != Prio::Unknown {
+                                ui.label(RichText::new(format!(" {} ", m.prio.as_str())).size(20.0).strong().background_color(prio_kleur(m.prio)).color(Color32::BLACK));
+                            }
+                            if let Some(p) = &m.plaats {
+                                ui.label(RichText::new(p).size(22.0).strong());
+                            } else if let Some(l) = m.locatie.as_ref().filter(|l| !l.gemeente.is_empty()) {
+                                ui.label(RichText::new(&l.gemeente).size(22.0).strong());
+                            }
+                        });
+                        ui.label(RichText::new(&m.tekst).size(24.0));
+                    });
+                    ui.add_space(4.0);
+                }
+            });
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.verwerk(&ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.volg_hash(&ctx);
+
+        // Web: de HTML eromheen (laadscherm, 🔔-paneel, adresbalk) in hetzelfde thema als de app.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let donker = ui.visuals().dark_mode;
+            if self.html_thema != Some(donker) {
+                self.html_thema = Some(donker);
+                html_thema(donker);
+            }
+        }
+
+        // Android: zodra Kotlin het FCM-token heeft weggeschreven, het bewaarde pushfilter één keer met de
+        // server synchroniseren. Zo is wat de app toont leidend (en niet een verouderde registratie).
+        #[cfg(target_os = "android")]
+        if !self.push_gesynct {
+            if let Some(dir) = android_files_dir() {
+                if dir.join("fcm_token.txt").exists() {
+                    self.push_opslaan();
+                    self.push_gesynct = true;
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                }
+            } else {
+                self.push_gesynct = true;
+            }
+        }
+
+        // Android: een getikte pushmelding opent de bijbehorende melding (open_melding.txt).
+        #[cfg(target_os = "android")]
+        self.open_wachtende_melding(&ctx);
+
+        // Web: eigen locatie volgen voor "in de buurt".
+        #[cfg(target_arch = "wasm32")]
+        if self.buurt {
+            if !self.buurt_gestart {
+                js_volg_locatie();
+                self.buurt_gestart = true;
+            }
+            let (la, lo) = (js_pos_lat(), js_pos_lon());
+            if la.is_finite() && lo.is_finite() {
+                self.mijn_positie = Some((la, lo));
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        }
+
+        // Zonder regiofilter beslaan de "nieuwste 200" maar een kort venster (±100 min), waardoor rustige regio's
+        // (bijv. het noorden) leeg lijken op de kaart. Dan automatisch wat verder terugladen tot een ruimer venster.
+        if self.filter.regios.is_empty() && !self.alles_geladen && !self.laden && self.meldingen.len() < KAART_MIN {
+            self.meer(&ctx);
+        }
+
+        // Filter pas toepassen als er even niet getypt is
+        if let Some(t) = self.filter_gewijzigd {
+            let nu = ctx.input(|i| i.time);
+            if nu - t > 0.4 {
+                self.filter_gewijzigd = None;
+                self.herlaad(&ctx);
+                self.replay.herladen = true;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+        // Node-status verloopt ook zonder events
+        ctx.request_repaint_after(std::time::Duration::from_secs(5));
+
+        // Wallboard-/narrowcasting-modus: eigen schermvullende weergave.
+        if self.wallboard {
+            self.wallboard_scherm(ui);
+            return;
+        }
+        // Buiten de wallboard: eventuele livestream-overlay verbergen.
+        #[cfg(target_arch = "wasm32")]
+        js_video_hide();
+
+        egui::Panel::top("kop").show(ui, |ui| {
+            ui.add_space(4.0);
+            self.kopbalk(ui);
+            if let Some(f) = &self.fout {
+                ui.colored_label(ui.visuals().error_fg_color, f);
+            }
+            ui.add_space(2.0);
+        });
+
+        match self.weergave {
+            Weergave::Tabbladen => self.tabbladen(ui),
+            Weergave::Vensters => self.vensters(ui),
+        }
+
+        // Pushmeldingen-instellingen (Android): zwevend venster, los van het actieve tabblad.
+        if self.push_venster {
+            let mut open = true;
+            let scherm = ui.ctx().content_rect();
+            egui::Window::new("🔔 Pushmeldingen")
+                .open(&mut open)
+                .default_pos([8.0, 70.0])
+                .default_size([(scherm.width() - 24.0).min(460.0), scherm.height() * 0.75])
+                .vscroll(true)
+                .show(ui.ctx(), |ui| self.push_instellingen(ui));
+            if !open {
+                self.push_venster = false;
+            }
+        }
+
+        // Kaartvensters van afzonderlijke meldingen
+        for p in &mut self.popups {
+            p.ui(&ctx, &mut self.geo, &mut self.tegels, &self.tx);
+        }
+        self.popups.retain(|p| p.open);
+        self.bundelvensters(&ctx);
+
+        // Deel-bevestiging (kort)
+        if let Some(t) = self.deel_tijd {
+            let nu = ctx.input(|i| i.time);
+            if nu - t < 3.5 {
+                egui::Area::new(egui::Id::new("deel-toast"))
+                    .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -40.0))
+                    .show(&ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.label(RichText::new("🔗 Link gekopieerd — plak 'm in WhatsApp").strong());
+                        });
+                    });
+                ctx.request_repaint();
+            } else {
+                self.deel_tijd = None;
+            }
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, "filter", &self.filter);
+        eframe::set_value(storage, "kaartlaag", &self.kaartlaag);
+        eframe::set_value(storage, "helis", &self.helis_tonen);
+        eframe::set_value(storage, "tab", &self.tab);
+        eframe::set_value(storage, "weergave", &self.weergave);
+        eframe::set_value(storage, "vensters", &self.vensters);
+        eframe::set_value(storage, "filters_dicht", &self.filters_dicht);
+        eframe::set_value(storage, "tabel_kolommen", &self.tabel.zichtbaar);
+        eframe::set_value(storage, "tabel_waar", &self.tabel.invoer);
+        eframe::set_value(storage, "push", &self.push);
+        eframe::set_value(storage, "filter_presets", &self.filter_presets);
+        eframe::set_value(storage, "buurt_straal_km", &self.buurt_straal_km);
+        eframe::set_value(storage, "scanner_spreek", &self.scanner_spreek);
+        eframe::set_value(storage, "warmtekaart", &self.warmtekaart);
+        eframe::set_value(storage, "buienradar", &self.buienradar);
+        eframe::set_value(storage, "wallboard_feeds", &self.wallboard_feeds);
+        eframe::set_value(storage, "wallboard_ticker_sec", &self.wallboard_ticker_sec);
+        eframe::set_value(storage, "streams", &self.streams);
+        eframe::set_value(storage, "query", &self.query.invoer);
+        eframe::set_value(storage, "thema", &self.thema);
+        eframe::set_value(storage, "builder_vraag", &self.builder.vraag);
+        eframe::set_value(storage, "builder_opgeslagen", &self.builder.opgeslagen);
+    }
+}
+
+impl App {
+    fn kaartzaken(&mut self) -> (&mut Tabel, Kaartzaken<'_>) {
+        (
+            &mut self.tabel,
+            Kaartzaken {
+                geo: &mut self.geo,
+                tegels: &mut self.tegels,
+                tx: &self.tx,
+                popups: &mut self.popups,
+                basis: &self.basis,
+            },
+        )
+    }
+
+    fn inhoud(&mut self, ui: &mut egui::Ui, tab: Tab) {
+        match tab {
+            Tab::Live => self.lijst(ui),
+            Tab::Lopend => self.lopend_scherm(ui),
+            Tab::Tabel => {
+                let filter_waar = self.filter.to_waar();
+                let (tabel, mut k) = self.kaartzaken();
+                tabel.ui(ui, &mut k, &filter_waar);
+            }
+            Tab::Builder => {
+                // Twee manieren in één tab: klikken (builder) of zelf SurrealQL schrijven
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.builder_sql, false, "Klikken")
+                        .on_hover_text("query samenklikken: filters, groeperen, exporteren naar API/CSV/RSS");
+                    ui.selectable_value(&mut self.builder_sql, true, "⌨ SurrealQL")
+                        .on_hover_text("zelf een query schrijven (alleen lezen)");
+                });
+                ui.separator();
+                if self.builder_sql {
+                    self.query.ui(ui, &self.basis, &self.tx);
+                } else if let Some(sql) = self.builder.ui(ui, &self.basis, &self.tx) {
+                    self.query.invoer = sql;
+                    self.builder_sql = true;
+                }
+            }
+            Tab::Kaart => self.kaart(ui),
+            Tab::Statistiek => self.statistiek(ui),
+            Tab::Api => self.api.ui(ui, &self.basis, &self.tx),
+        }
+    }
+
+    fn vensters(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::CentralPanel::default().show(ui, |ui| {
+            if self.vensters.is_empty() {
+                ui.centered_and_justified(|ui| {
+                    ui.label(RichText::new("Kies bovenin welke vensters je wilt zien.").weak());
+                });
+            }
+        });
+        let open_vensters = self.vensters.clone();
+        for (i, (tab, naam)) in TABS.iter().enumerate() {
+            if !open_vensters.contains(tab) {
+                continue;
+            }
+            let mut open = true;
+            // Beginindeling (daarna onthoudt egui waar je ze neerzet): meldingen links, tabel en kaart rechts
+            // onder elkaar, query en statistiek zwevend
+            let scherm = ctx.content_rect();
+            let (b, h) = (scherm.width(), scherm.height() - 60.0);
+            let rechts = (b - 456.0).max(400.0);
+            let (grootte, pos) = match tab {
+                Tab::Live => ([420.0, h], [12.0, 52.0]),
+                Tab::Lopend => ([440.0, h * 0.7], [40.0, 80.0]),
+                Tab::Tabel => ([rechts, h * 0.55], [444.0, 52.0]),
+                Tab::Kaart => ([rechts, h * 0.45 - 16.0], [444.0, 52.0 + h * 0.55 + 16.0]),
+                Tab::Builder => ([860.0, 640.0], [190.0, 110.0]),
+                Tab::Statistiek => ([560.0, 520.0], [220.0, 160.0]),
+                Tab::Api => ([720.0, 600.0], [260.0, 90.0]),
+            };
+            egui::Window::new(*naam)
+                .id(egui::Id::unique(("p2000-venster", i)))
+                .open(&mut open)
+                .default_size(grootte)
+                .default_pos(pos)
+                .resizable(true)
+                .vscroll(false)
+                .show(&ctx, |ui| {
+                    if matches!(tab, Tab::Live | Tab::Tabel) {
+                        egui::CollapsingHeader::new("Filters").default_open(false).show(ui, |ui| self.filters(ui));
+                    }
+                    self.inhoud(ui, *tab);
+                });
+            if !open {
+                self.vensters.retain(|v| v != tab);
+            }
+        }
+    }
+
+    fn tabbladen(&mut self, ui: &mut egui::Ui) {
+        let smal = smal(ui.ctx());
+        let breed = ui.available_width() > 1100.0;
+        let met_filters = matches!(self.tab, Tab::Live | Tab::Kaart | Tab::Tabel);
+        // Op bredere schermen: filters als (inklapbare) vaste zijbalk; op de telefoon via "⚙ Filters" (zwevend venster).
+        if !smal && !self.filters_dicht && met_filters {
+            egui::Panel::left("filters").resizable(false).exact_size(190.0).show(ui, |ui| {
+                // Met de uitgeklapte regiolijst past het niet op elk scherm
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    ui.add_space(6.0);
+                    self.filters(ui);
+                });
+            });
+        }
+        if smal && self.filters_venster && met_filters {
+            let mut open = true;
+            let scherm = ui.ctx().content_rect();
+            egui::Window::new("⚙ Filters")
+                .open(&mut open)
+                .default_pos([8.0, 70.0])
+                .default_size([scherm.width() - 24.0, scherm.height() * 0.7])
+                .vscroll(true)
+                .show(ui.ctx(), |ui| self.filters(ui));
+            if !open {
+                self.filters_venster = false;
+            }
+        }
+        match self.tab {
+            Tab::Live if breed => {
+                egui::Panel::right("kaart").resizable(true).default_size(ui.available_width() * 0.45).show(ui, |ui| {
+                    self.kaart(ui)
+                });
+                egui::CentralPanel::default().show(ui, |ui| self.lijst(ui));
+            }
+            Tab::Live => {
+                egui::CentralPanel::default().show(ui, |ui| self.lijst(ui));
+            }
+            Tab::Kaart => {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.kaart(ui));
+            }
+            tab => {
+                egui::CentralPanel::default().show(ui, |ui| self.inhoud(ui, tab));
+            }
+        }
+    }
+}

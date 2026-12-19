@@ -1,0 +1,20 @@
+# alive 1170s: syncs 138 frames 136 pages 66 | gps nofix 0 sats | 2026-10-28T09:49:24Z | ble advertising | vbat 3.89
+# sync #139 pol - rssi -105.5: frame 12.054 fixed 0 bits, 0 bad words, 0 pages
+# sync #140 pol - rssi -104.5: frame 12.055 fixed 17 bits, 3 bad words, 0 pages
+{"v":1,"ts":"2026-10-28T09:49:28Z","uptime_ms":1174220,"capcodes":[1420217,1420999],"type":"alpha","msg":"afd Chir.","frag":"K","cycle":12,"frame":56,"rssi":-103.5,"gps":null}
+# sync #141 pol - rssi -103.5: frame 12.056 fixed 0 bits, 0 bad words, 1 pages
+{"v":1,"ts":"2026-10-28T09:49:39Z","uptime_ms":1185473,"capcodes":[421128],"type":"alpha","msg":"SPOED AMBU","frag":"K","cycle":12,"frame":62,"rssi":-104.5,"gps":null}
+# sync #142 pol - rssi -104.5: frame 12.062 fixed 9 bits, 11 bad words, 1 pages
+# sync #143 pol - rssi -103.0: frame 12.066 fixed 1 bits, 0 bad words, 0 pages
+# sync #144 pol - rssi -103.5: frame 12.067 fixed 7 bits, 0 bad words, 0 pages
+{"v":1,"ts":"2026-10-28T09:49:51Z","uptime_ms":1196724,"capcodes":[1420010,1420999],"type":"alpha","msg":"A2 (DIA: ja) AMBU 17110 Piet Mondriaanpad 3202EZ Spijkenisse SPIJKN bon 167467","frag":"K","cycle":12,"frame":68,"rssi":-103.5,"gps":null}
+# sync #145 pol - rssi -103.5: frame 12.068 fixed 1 bits, 0 bad words, 1 pages
+# alive 1200s: syncs 145 frames 143 pages 69 | gps nofix 0 sats | 2026-10-28T09:49:54Z | ble advertising | vbat 3.89
+# sync #146 pol - rssi -106.0: frame 12.071 fixed 5 bits, 0 bad words, 0 pages
+# sync #147 pol - rssi -107.0: frame 12.072 fixed 2 bits, 0 bad words, 0 pages
+# sync #148 pol - rssi -104.5: frame 12.073 fixed 0 bits, 0 bad words, 0 pages
+{"v":1,"ts":"2026-10-28T09:50:04Z","uptime_ms":1209854,"capcodes":[2029570],"type":"alpha","msg":"A2 Ulvenhout rit: 190998","frag":"K","cycle":12,"frame":75,"rssi":-106.0,"gps":null}
+# sync #149 pol - rssi -106.0: frame 12.075 fixed 2 bits, 0 bad words, 1 pages
+{"v":1,"ts":"2026-10-28T09:50:13Z","uptime_ms":1219231,"capcodes":[401360],"type":"alpha","msg":"PCOM Stadskanaal Graag tel contact AC","frag":"K","cycle":12,"frame":80,"rssi":-103.0,"gps":null}
+# sync #150 pol - rssi -103.0: frame 12.080 fixed 1 bits, 0 bad words, 1 pages
+# alive 1230s: syncs 150 frames 148 pages 71 | gps nofix 0 sats | 2026-10-28T09:50:24Z | ble advertising | vbat 3.90

@@ -1,0 +1,17 @@
+[Unit]
+Description=P2000-webapp: Zenoh -> SurrealDB (bee LXC 104) -> HTTP/WebSocket + egui-frontend
+After=network-online.target zenohd.service
+Wants=network-online.target zenohd.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/p2000-web
+# Wachtwoord van de database-gebruiker p2000 (P2000WEB_DB_PASS), niet in git
+EnvironmentFile=/etc/p2000coremp135/p2000-web.env
+ExecStart=/usr/local/bin/p2000-web
+Restart=always
+RestartSec=5
+MemoryMax=96M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+[
+  {
+    "_uitleg": "Alles uit Friesland + elke grote inzet in heel NL naar Home Assistant.",
+    "url": "http://homeassistant.local:8123/api/webhook/p2000",
+    "regios": [2],
+    "opschaling": true
+  },
+  {
+    "_uitleg": "Alleen de eigen kazerne/post (capcode), ongeacht regio/discipline.",
+    "url": "http://homeassistant.local:8123/api/webhook/p2000-kazerne",
+    "capcodes": [1234567]
+  },
+  {
+    "_uitleg": "Alleen prio 1-brandweer in Fryslan naar een Telegram-relay.",
+    "url": "https://voorbeeld.nl/telegram-relay",
+    "regios": [2],
+    "disciplines": ["brandweer"],
+    "prio": 1,
+    "opschaling": false
+  }
+]
