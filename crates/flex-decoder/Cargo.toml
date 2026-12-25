@@ -1,0 +1,11 @@
+[package]
+name = "flex-decoder"
+description = "Eén binary: FLEX-berichten -> JSON voor p2000/<node>/msg (nu nog via multimon-ng op stdin)"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+flex = { path = "../flex" }
+serde_json.workspace = true
+# Later (BOUWPLAN): zenoh (feature "zenoh"), lapin (feature "amqp"), rtlsdr/soapysdr (feature "sdr").

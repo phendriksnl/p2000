@@ -1,0 +1,10 @@
+[package]
+name = "flex"
+description = "FLEX-protocoltypes, BCH(31,21), multimon-ng-regelparser en (stub) bit-decoder"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+# Bewust zonder afhankelijkheden: deze crate moet later ook no_std (+ alloc) kunnen
+# draaien op een microcontroller (zie docs/ONTWERP.md, MCU-variant).
+[dependencies]

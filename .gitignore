@@ -9,3 +9,10 @@ crates/p2000-ui/android/app/src/main/jniLibs/
 crates/p2000-ui/android/.gradle/
 crates/p2000-ui/android/build/
 crates/p2000-ui/android/app/build/
+
+# flex-decoder: opnames zijn groot en kunnen echte meldingen bevatten, nooit committen
+crates/flex-decoder/testdata/*.iq
+crates/flex-decoder/testdata/*.cu8
+crates/flex-decoder/testdata/*.wav
+crates/flex-decoder/testdata/*.raw
+crates/flex-decoder/testdata/opnames/

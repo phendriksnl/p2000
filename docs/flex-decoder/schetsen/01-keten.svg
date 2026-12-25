@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 360" width="900" height="360" font-family="'Comic Neue','Segoe Print','Bradley Hand',cursive,sans-serif">
+  <defs>
+    <filter id="hand"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="3"/><feDisplacementMap in="SourceGraphic" scale="1.5"/></filter>
+    <marker id="pijl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10" fill="none" stroke="#333" stroke-width="2" stroke-linecap="round"/></marker>
+  </defs>
+  <rect width="900" height="360" fill="#fbfaf6"/>
+  <text x="450" y="38" text-anchor="middle" font-size="24" fill="#333">De keten: van lucht naar dashboard</text>
+  <g filter="url(#hand)" stroke="#333" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <!-- antenne -->
+    <line x1="70" y1="250" x2="70" y2="120"/>
+    <line x1="70" y1="120" x2="45" y2="95"/><line x1="70" y1="120" x2="95" y2="95"/>
+    <path d="M100,110 q12,10 0,22" stroke="#b5651d"/><path d="M112,100 q22,20 0,42" stroke="#b5651d"/>
+    <line x1="40" y1="250" x2="100" y2="250"/>
+    <!-- SDR dongle -->
+    <rect x="150" y="200" width="110" height="46" rx="12"/>
+    <rect x="260" y="212" width="22" height="22" rx="4"/>
+    <line x1="70" y1="225" x2="150" y2="225" stroke-dasharray="4 6"/>
+    <!-- decoder box -->
+    <rect x="330" y="150" width="200" height="140" rx="18" stroke="#2f5d8a" stroke-width="3"/>
+    <line x1="282" y1="223" x2="326" y2="223" marker-end="url(#pijl)"/>
+    <!-- zenoh cloud -->
+    <path d="M600,230 q-10,-40 30,-45 q15,-35 55,-15 q35,-20 55,15 q40,5 25,45 z" stroke="#2f5d8a"/>
+    <line x1="532" y1="220" x2="596" y2="220" marker-end="url(#pijl)"/>
+    <!-- consumers -->
+    <rect x="620" y="285" width="100" height="50" rx="10"/>
+    <rect x="760" y="285" width="110" height="50" rx="10"/>
+    <rect x="770" y="140" width="100" height="60" rx="10"/>
+    <line x1="660" y1="240" x2="668" y2="281" marker-end="url(#pijl)"/>
+    <line x1="720" y1="238" x2="800" y2="281" marker-end="url(#pijl)"/>
+    <line x1="745" y1="205" x2="766" y2="185" marker-end="url(#pijl)" stroke-dasharray="5 6"/>
+  </g>
+  <g fill="#333" font-size="16">
+    <text x="70" y="275" text-anchor="middle">antenne</text>
+    <text x="70" y="292" text-anchor="middle" font-size="13">169,65 MHz</text>
+    <text x="205" y="228" text-anchor="middle">RTL-SDR</text>
+    <text x="205" y="270" text-anchor="middle" font-size="13">IQ-samples</text>
+    <text x="430" y="180" text-anchor="middle" fill="#2f5d8a" font-size="18">flex-decoder</text>
+    <text x="430" y="203" text-anchor="middle" font-size="13">één binary</text>
+    <text x="430" y="228" text-anchor="middle" font-size="13">FM-demodulatie</text>
+    <text x="430" y="248" text-anchor="middle" font-size="13">FLEX-frames + BCH</text>
+    <text x="430" y="268" text-anchor="middle" font-size="13">→ JSON</text>
+    <text x="672" y="213" text-anchor="middle" fill="#2f5d8a">Zenoh</text>
+    <text x="600" y="268" text-anchor="middle" font-size="12">p2000/sdr-x/msg</text>
+    <text x="670" y="315" text-anchor="middle">spil</text>
+    <text x="815" y="308" text-anchor="middle" font-size="14">p2000-web</text>
+    <text x="815" y="325" text-anchor="middle" font-size="12">dashboard</text>
+    <text x="820" y="168" text-anchor="middle" font-size="14">RabbitMQ</text>
+    <text x="820" y="186" text-anchor="middle" font-size="12">(optioneel)</text>
+  </g>
+  <text x="450" y="120" text-anchor="middle" font-size="14" fill="#b5651d">alleen ontvangen · meerdere ontvangers mogen · afnemer ontdubbelt</text>
+</svg>

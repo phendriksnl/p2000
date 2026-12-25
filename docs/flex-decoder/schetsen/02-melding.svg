@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400" width="900" height="400" font-family="'Comic Neue','Segoe Print','Bradley Hand',cursive,sans-serif">
+  <defs>
+    <filter id="hand"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="7"/><feDisplacementMap in="SourceGraphic" scale="1.5"/></filter>
+    <marker id="pijl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10" fill="none" stroke="#333" stroke-width="2" stroke-linecap="round"/></marker>
+  </defs>
+  <rect width="900" height="400" fill="#fbfaf6"/>
+  <text x="450" y="36" text-anchor="middle" font-size="24" fill="#333">Eén melding, van regel naar JSON (verzonnen voorbeeld)</text>
+  <g filter="url(#hand)" stroke="#333" stroke-width="2" stroke-linecap="round" fill="none">
+    <rect x="30" y="60" width="840" height="60" rx="12"/>
+    <rect x="30" y="190" width="400" height="190" rx="14" stroke="#2f5d8a"/>
+    <rect x="470" y="190" width="400" height="190" rx="14" stroke="#b5651d"/>
+    <line x1="120" y1="124" x2="120" y2="184" marker-end="url(#pijl)"/>
+    <line x1="780" y1="124" x2="780" y2="184" marker-end="url(#pijl)"/>
+  </g>
+  <text x="45" y="98" font-family="monospace" font-size="14" fill="#333">FLEX|2026-01-01 12:00:00|1600/2/K/A|03.041|001234567 000765432|ALN|A2 Oefendorp Rit 112233</text>
+  <g font-size="15" fill="#333">
+    <text x="50" y="220" fill="#2f5d8a" font-size="17">wat de decoder eruit haalt</text>
+    <text x="50" y="250">snelheid: 1600 bps, 2-FSK</text>
+    <text x="50" y="275">fragment: K (compleet), fase A</text>
+    <text x="50" y="300">cyclus 3, frame 41</text>
+    <text x="50" y="325">capcodes: 1234567, 0765432</text>
+    <text x="50" y="350">type: ALN = alfanumeriek</text>
+    <text x="490" y="220" fill="#b5651d" font-size="17">payload op p2000/sdr-x/msg</text>
+  </g>
+  <g font-family="monospace" font-size="13" fill="#333">
+    <text x="490" y="250">{"v":1, "node":"sdr-x",</text>
+    <text x="490" y="270"> "received_at":"2026-01-01T11:00:01Z",</text>
+    <text x="490" y="290"> "msg":"A2 Oefendorp Rit 112233",</text>
+    <text x="490" y="310"> "capcodes":[1234567,765432],</text>
+    <text x="490" y="330"> "type":"ALN", "frag":"K",</text>
+    <text x="490" y="350"> "cycle":3, "frame":41, "bps":1600}</text>
+  </g>
+  <text x="450" y="160" text-anchor="middle" font-size="14" fill="#6b6b70">fase 1: deze regel komt van multimon-ng · later uit de eigen DSP</text>
+</svg>

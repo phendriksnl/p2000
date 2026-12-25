@@ -66,6 +66,7 @@ flowchart LR
 | `crates/p2000-model` | gedeelde typen en logica (meldingen, regio's, grenzen, soort incident, zoeken, Query Builder); compileert ook naar WASM en wordt gebruikt door [ledblok](https://github.com/phendriksnl/ledblok) en [ditisnl](https://github.com/phendriksnl/ditisnl) |
 | `crates/p2000-web` | actix-server: opslag in SurrealDB, verrijking, API, WebSocket, push, deelpagina's |
 | `crates/p2000-ui` | egui-frontend (WASM/PWA in `web/`, Android-app in `android/`) |
+| `crates/flex`, `crates/flex-decoder` | eigen FLEX-decoder in opbouw (RTL-SDR → JSON op `p2000/<node>/msg`); nu nog multimon-ng → JSON, zie [crates/flex-decoder](crates/flex-decoder/README.md) |
 | `scripts/` | bouwen, uitrollen en gegevens verversen (capcodes, posten, grenzen, regio's) |
 | `deploy/` | systemd-units, udev-regel, `zenohd.json5`, NUT-config, firewall vriendennetwerk, voorbeeldinstellingen |
 | `nix/android-sdk.nix` | Android-SDK voor `scripts/build-android.sh` |
@@ -107,6 +108,7 @@ eigen `google-services.json`; zie de kop van het script).
 - [docs/DECODER.md](docs/DECODER.md): Zenoh-topics, MQTT, Home Assistant, Node-RED, UPS, ZeroTier/vriendennetwerk,
   paden en instellingen op het apparaat
 - [docs/P2000-WEB.md](docs/P2000-WEB.md): de webapp: opbouw, verrijking, API, zoeken, Query Builder, push, valkuilen
+- [docs/flex-decoder/](docs/flex-decoder/ONTWERP.md): ontwerp en bouwplan van de eigen FLEX-decoder
 - [docs/ANTENNE-GROUNDPLANE.md](docs/ANTENNE-GROUNDPLANE.md): groundplane-antenne voor 169,650 MHz bouwen en stap voor stap afregelen met een NanoVNA-H4 (DipStick)
 - Gerelateerd: [ledblok](https://github.com/phendriksnl/ledblok) (pixeldisplay in het rack, toont ook P2000) en
   [meshbrug](https://github.com/phendriksnl/meshbrug) (Meshtastic ↔ MQTT op dezelfde CoreMP135)
