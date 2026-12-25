@@ -30,5 +30,6 @@ echo "== 2. Gradle assembleDebug (Firebase + verpakking + ondertekenen)"
 
 mkdir -p dist/android
 cp "$APP/app/build/outputs/apk/debug/app-debug.apk" dist/android/p2000.apk
+( cd dist/android && sha256sum p2000.apk > p2000.apk.sha256 )
 echo "== klaar: dist/android/p2000.apk"
 ls -la dist/android/p2000.apk

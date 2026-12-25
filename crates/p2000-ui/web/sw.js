@@ -22,6 +22,7 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   if (url.origin !== location.origin) return;
   if (url.pathname.startsWith('/api') || url.pathname.startsWith('/melding') || url.pathname.startsWith('/incident')) return;
+  if (url.pathname.startsWith('/android')) return; // APK niet in de cache
   e.respondWith(
     fetch(e.request)
       .then((res) => {

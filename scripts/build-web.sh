@@ -12,7 +12,7 @@ wasm-bindgen --target web --no-typescript --out-dir dist/web \
   target/wasm32-unknown-unknown/release/p2000-ui.wasm
 cp crates/p2000-ui/web/index.html crates/p2000-ui/web/manifest.json crates/p2000-ui/web/sw.js \
    crates/p2000-ui/web/icon.svg crates/p2000-ui/web/icon-192.png crates/p2000-ui/web/icon-512.png \
-   crates/p2000-ui/web/apple-touch-icon.png dist/web/
+   crates/p2000-ui/web/apple-touch-icon.png crates/p2000-ui/web/android.html dist/web/
 ls -la dist/web
 
 if [ "${1:-}" != "--alleen-ui" ]; then

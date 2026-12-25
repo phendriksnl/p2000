@@ -16,6 +16,12 @@ scp -q "$BIN" "$HOST:/usr/local/bin/p2000-web.new"
 
 echo "== frontend -> $HOST"
 tar -C dist/web -cf - . | ssh "$HOST" 'rm -rf /usr/local/share/p2000-web.new && mkdir -p /usr/local/share/p2000-web.new && tar -C /usr/local/share/p2000-web.new -xf -'
+# Android-app (downloadpagina /android.html): nieuwe APK uit scripts/build-android.sh, anders de huidige bewaren.
+if [ -f dist/android/p2000.apk ]; then
+  tar -C dist -cf - android/p2000.apk android/p2000.apk.sha256 | ssh "$HOST" 'tar -C /usr/local/share/p2000-web.new -xf -'
+else
+  ssh "$HOST" '[ -d /usr/local/share/p2000-web/android ] && cp -a /usr/local/share/p2000-web/android /usr/local/share/p2000-web.new/ || true'
+fi
 
 echo "== omwisselen + herstarten"
 ssh "$HOST" 'set -e

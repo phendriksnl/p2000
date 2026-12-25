@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>P2000 live · Android-app</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <style>
+    :root { --bg: #1b1b1b; --tekst: #e6e6e6; --paneel: #242424; --rand: #3a3a3a; --mut: #aaa; --link: #7fb0ff; }
+    @media (prefers-color-scheme: light) {
+      :root { --bg: #f6f6f6; --tekst: #1a1a1a; --paneel: #fff; --rand: #ccc; --mut: #555; --link: #0b5ad9; }
+    }
+    body { margin: 0; background: var(--bg); color: var(--tekst); font: 18px/1.5 system-ui, sans-serif; }
+    main { max-width: 640px; margin: 0 auto; padding: 24px 18px 48px; }
+    h1 { font-size: 1.6em; margin: 0 0 4px; display: flex; align-items: center; gap: 12px; }
+    h1 img { width: 48px; height: 48px; }
+    h2 { font-size: 1.2em; margin: 28px 0 8px; }
+    .knop { display: block; text-align: center; margin: 20px 0 8px; padding: 18px; border-radius: 12px;
+      background: #2b6cff; color: #fff; font-weight: 700; font-size: 1.2em; text-decoration: none; }
+    .mut { color: var(--mut); font-size: .85em; }
+    ol li { margin: 10px 0; }
+    .kader { background: var(--paneel); border: 1px solid var(--rand); border-radius: 12px; padding: 4px 16px; }
+    a { color: var(--link); }
+    code { font-size: .8em; word-break: break-all; }
+  </style>
+</head>
+<body>
+<main>
+  <h1><img src="/icon-192.png" alt=""> P2000 live voor Android</h1>
+  <p>De app toont dezelfde meldingen als <a href="/">p2000.barfu.nl</a> en geeft een melding op je telefoon,
+    ook als de app dicht is.</p>
+
+  <a class="knop" href="/android/p2000.apk" download>⬇ Download de app (APK)</a>
+  <p class="mut">Ongeveer 14 MB. Alleen voor Android (8.0 of nieuwer). Op een iPhone gebruik je gewoon de website.</p>
+
+  <h2>Installeren in vier stappen</h2>
+  <div class="kader">
+    <ol>
+      <li>Tik hierboven op <b>Download de app</b>. Krijg je de vraag of je het bestand wilt houden of downloaden,
+        kies dan <b>Downloaden</b>.</li>
+      <li>Open het gedownloade bestand <b>p2000.apk</b> (via de melding bovenin, of via de app
+        <i>Bestanden</i> → <i>Downloads</i>).</li>
+      <li>Zegt de telefoon dat installeren uit deze bron niet mag? Tik op <b>Instellingen</b>, zet
+        <b>Toestaan van deze bron</b> aan en ga terug.</li>
+      <li>Tik op <b>Installeren</b>. Waarschuwt Google Play Protect, kies dan <b>Toch installeren</b>.
+        De app komt niet uit de Play Store; daarom vraagt de telefoon dit.</li>
+    </ol>
+  </div>
+
+  <h2>Na het installeren</h2>
+  <ul>
+    <li>Open <b>P2000</b> en sta <b>meldingen</b> toe als de telefoon daarom vraagt.</li>
+    <li>Kies in de app welk gebied en welke diensten je wilt volgen.</li>
+    <li>Komen er geen meldingen binnen als de app dicht is? Zet bij de app-instellingen de
+      <b>batterijbesparing</b> voor P2000 uit (op Xiaomi, Samsung en Huawei vaak nodig).</li>
+  </ul>
+
+  <h2>Een nieuwe versie</h2>
+  <p>Download en installeer de app op dezelfde manier opnieuw. Je instellingen blijven bewaard.</p>
+
+  <p class="mut">Controlegetal (SHA-256) van het bestand: <a href="/android/p2000.apk.sha256">p2000.apk.sha256</a></p>
+</main>
+</body>
+</html>
