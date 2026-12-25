@@ -69,7 +69,7 @@ Aansluiten op wat er in het homelab al draait (niet wijzigen):
 | `p2000/<node>/status` | **voorstel**: `{node, uptime_s, syncs, frames, berichten, bch_fouten, rssi_dbfs}` (naar het voorbeeld van de `# alive`-regels van de T-Echo) | fase 4 |
 | AMQP exchange `p2000` | dezelfde JSON | optioneel, fase 4 |
 
-`<node>`: **voorstel** `sdr-<host>` (bijv. `sdr-bee`), zodat hij niet botst met `core`.
+`<node>`: **voorstel** `sdr-<host>` (bijv. `sdr-thuis`), zodat hij niet botst met `core`.
 
 ```json
 {"v":1,"node":"sdr-test","received_at":"2026-12-19T14:00:00Z","source_time":"2025-12-14 17:32:01",
@@ -95,7 +95,7 @@ bestaande payloads; `source_time`, `bps` en `decoder` zijn extra en worden door 
 
 | Variant | Idee | Status |
 |---|---|---|
-| Homelab (bee/slachtedyk) | binary als systemd-dienst op NixOS, SDR via USB of `rtl_tcp` | fase 2-4 |
+| Homelab (eigen servers) | binary als systemd-dienst op NixOS, SDR via USB of `rtl_tcp` | fase 2-4 |
 | Milk-V Duo S / CoreMP135 | zelfde binary, cross-gecompileerd (riscv64 / armv7) | fase 4 |
 | Zenoh-Flow / WASM | DSP- en FLEX-stappen als operators, gedistribueerd | idee, niet gepland |
 | Microcontroller | FSK-ontvanger (SX1276/Si4463) in **direct/continuous mode**, bits via interrupt naar MCU, `flex`-crate `no_std` | idee; packet mode werkt niet voor FLEX |
@@ -119,5 +119,5 @@ bestaande payloads; `source_time`, `bps` en `decoder` zijn extra en worden door 
   (p2000-web heeft al een capcode-tabel)? Voorkeur: stroomafwaarts, één plek.
 - Tijd: `received_at` is nu de systeemklok (UTC). FLEX zendt zelf tijdinformatie mee; is die bruikbaar?
 - Twee-bitcorrectie BCH: nodig voor goede gevoeligheid; hoe vaak komt het voor?
-- RTL-SDR direct (libusb) of `rtl_tcp`? Bij de Unraid-LXC liep USB-doorgifte vast; `rtl_tcp` werkte.
+- RTL-SDR direct (libusb) of `rtl_tcp`? Bij een eerdere opzet in een container liep USB-doorgifte vast; `rtl_tcp` werkte.
 - Bandfilter voor 169 MHz vóór de dongle (besproken): welk filter, en helpt het in de meterkast?

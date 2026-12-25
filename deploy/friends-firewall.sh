@@ -1,12 +1,13 @@
 #!/bin/sh
-# Firewall voor het ZeroTier-vriendennetwerk "API tools" (68bea79acf4dac69, interface zt6jy6unvg).
+# Firewall voor het ZeroTier-vriendennetwerk (interface @VRIENDEN_IF@, ingevuld door scripts/deploy.sh).
 # Alleen Zenoh (7447/tcp, 7446/udp scouting), MQTT (1883/tcp) en ICMP; de rest (SSH e.d.) dicht.
-# Geen doorgifte van/naar dit netwerk. LAN en ZubNet worden niet gefilterd.
+# Geen doorgifte van/naar dit netwerk. LAN en het eigen ZeroTier-netwerk worden niet gefilterd.
 #
 # iptables-legacy: de M5Stack-kernel heeft geen nftables voor IPv4/IPv6 (NF_TABLES_INET/IPV4/IPV6 uit).
 # Gebruik: friends-firewall.sh start|stop
 set -eu
-IF=zt6jy6unvg
+IF=@VRIENDEN_IF@
+case "$IF" in *@*|'') echo "IF niet ingevuld: installeer dit script via scripts/deploy.sh" >&2; exit 1 ;; esac
 IN=P2000_FRIENDS_IN
 
 unhook() { # $1 = iptables-commando

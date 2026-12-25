@@ -27,7 +27,7 @@ base64 = "0.22"
 rand_core = { version = "0.6", features = ["getrandom"] }
 # FCM (native Android-push): RS256-JWT voor de service-account → OAuth2-token → FCM v1. Puur Rust; HTTPS via curl.
 rsa = { version = "0.9", features = ["sha2"] }
-# Alleen de client (ws://): de database draait als server in LXC 104 op bee, niet op de CoreMP135.
+# Alleen de client (ws://): de database draait als aparte server, niet in dit proces.
 # Geen TLS (LAN/ZeroTier), dus geen rustls/aws-lc om te cross-compileren.
 surrealdb = { version = "3.3", default-features = false, features = ["protocol-ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "process"] }

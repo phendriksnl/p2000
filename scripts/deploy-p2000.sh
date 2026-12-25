@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Rolt de p2000-web binary (x86_64-musl) en de frontend uit naar de self-contained LXC op bee (nix/hosts.nix: p2000).
-# De NixOS-LXC levert OS + SurrealDB + de systemd-unit; dit script zet alleen /usr/local/{bin,share} neer, met back-up.
+# Rolt de p2000-web binary (x86_64-musl) en de frontend uit naar de self-contained webserver (NixOS-container).
+# Doel: eerste argument, anders P2000_WEB_HOST (omgeving of ~/.config/p2000/deploy.env, zie deploy/deploy.env.example).
+# De NixOS-container levert OS + SurrealDB + de systemd-unit; dit script zet alleen /usr/local/{bin,share} neer, met back-up.
 # Bouwen eerst:  nix shell nixpkgs#wasm-bindgen-cli_0_2_129 -c scripts/build-web.sh --alleen-ui
 #                cargo zigbuild --release -p p2000-web --target x86_64-unknown-linux-musl
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-HOST="${1:-root@10.10.30.45}"
+. scripts/deploy-env.sh
+HOST="${1:-${P2000_WEB_HOST:-}}"
+[ -n "$HOST" ] || { echo "fout: geen doel. Geef het als argument of zet P2000_WEB_HOST (omgeving of $DEPLOY_ENV)." >&2; exit 1; }
 BIN=target/x86_64-unknown-linux-musl/release/p2000-web
 [ -x "$BIN" ] || { echo "bouw eerst $BIN (cargo zigbuild --release -p p2000-web --target x86_64-unknown-linux-musl)"; exit 1; }
 [ -f dist/web/index.html ] || { echo "bouw eerst de frontend (scripts/build-web.sh --alleen-ui)"; exit 1; }

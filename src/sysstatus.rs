@@ -26,17 +26,28 @@ pub const SERVICES: &[(&str, &str)] = &[
     ("p2000-friends-firewall", "firewall"),
 ];
 
-/// Bereikbaarheidscontroles: (label, adres). TCP-verbinding binnen 1 s = OK.
+/// Vaste bereikbaarheidscontroles: (label, adres). TCP-verbinding binnen 1 s = OK.
 pub const CHECKS: &[(&str, &str)] = &[
     ("Zenoh 7447", "127.0.0.1:7447"),
     ("MQTT 1883", "127.0.0.1:1883"),
     ("upsd 3493", "127.0.0.1:3493"),
     ("web 8080", "127.0.0.1:8080"),
-    ("Home Assistant", "10.10.30.100:80"),
-    ("SLZB Zigbee", "10.10.30.221:80"),
-    ("router", "10.10.30.1:53"),
     ("internet", "1.1.1.1:443"),
 ];
+
+/// Extra controles uit `P2000_STATUS_CHECKS` als `label=ip:poort`, komma-gescheiden
+/// (bijv. `Home Assistant=192.0.2.30:80,router=192.0.2.1:53`). Ze komen vóór "internet".
+pub fn checks() -> Vec<(String, String)> {
+    let extra = std::env::var("P2000_STATUS_CHECKS").unwrap_or_default();
+    let mut v: Vec<(String, String)> = CHECKS[..CHECKS.len() - 1].iter().map(|(l, a)| (l.to_string(), a.to_string())).collect();
+    v.extend(extra.split(',').filter_map(|s| {
+        let (l, a) = s.split_once('=')?;
+        Some((l.trim().to_string(), a.trim().to_string()))
+    }));
+    let (l, a) = CHECKS[CHECKS.len() - 1];
+    v.push((l.to_string(), a.to_string()));
+    v
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Iface {
@@ -133,18 +144,24 @@ fn zerotier(ifaces: &mut [Iface]) -> (Option<bool>, Vec<ZtNetwork>) {
     (online, nets)
 }
 
-/// Is er een gevestigde TCP-verbinding van Home Assistant (10.10.30.100) naar poort 1883?
+/// Is er een gevestigde TCP-verbinding van Home Assistant (`P2000_HA_ADDR`, IPv4) naar poort 1883?
+/// Zonder `P2000_HA_ADDR` telt elke verbinding van buiten (niet 127.x).
 fn ha_bridge_connected() -> bool {
     // /proc/net/tcp: local_address rem_address st, hex little-endian IPv4, st 01 = ESTABLISHED
-    const HA: &str = "641E0A0A"; // 10.10.30.100 (bytes omgekeerd)
+    let ha = std::env::var("P2000_HA_ADDR").ok().and_then(|s| s.trim().parse::<std::net::Ipv4Addr>().ok());
+    let ha_hex = ha.map(|ip| ip.octets().iter().rev().map(|b| format!("{b:02X}")).collect::<String>());
     const PORT_1883: &str = "075B";
+    let van_ha = |rem: &str| match &ha_hex {
+        Some(h) => rem.starts_with(h.as_str()),
+        None => !rem.get(6..8).is_some_and(|b| b == "7F"),
+    };
     std::fs::read_to_string("/proc/net/tcp")
         .unwrap_or_default()
         .lines()
         .skip(1)
         .any(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            f.len() > 3 && f[1].ends_with(&format!(":{PORT_1883}")) && f[2].starts_with(HA) && f[3] == "01"
+            f.len() > 3 && f[1].ends_with(&format!(":{PORT_1883}")) && van_ha(f[2]) && f[3] == "01"
         })
 }
 
@@ -167,7 +184,7 @@ pub fn collect() -> SysStatus {
             (label.to_string(), active)
         })
         .collect();
-    let checks = CHECKS.iter().map(|(label, addr)| (label.to_string(), tcp_ok(addr))).collect();
+    let checks = checks().into_iter().map(|(label, addr)| (label, tcp_ok(&addr))).collect();
     // Via getent (systeem-resolver, zoals de andere diensten); de musl-resolver van dit statische
     // binary geeft met deze resolv.conf (NextDNS) foutieve negatieven.
     let dns_ok = run("timeout", &["3", "getent", "ahostsv4", "github.com"]).is_some_and(|s| !s.trim().is_empty());

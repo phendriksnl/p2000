@@ -1,6 +1,7 @@
 # Instellingen p2000-web (zie `p2000-web --help`). Het wachtwoord staat in /etc/p2000coremp135/p2000-web.env.
 P2000WEB_LISTEN=0.0.0.0:8080
-P2000WEB_DB=ws://10.10.30.118:8000
+# Adres van de SurrealDB-server (voorbeeld; pas aan)
+P2000WEB_DB=ws://127.0.0.1:8000
 P2000WEB_DB_USER=p2000
 P2000WEB_STATIC=/usr/local/share/p2000-web
 P2000WEB_BEWAAR_DAGEN=90

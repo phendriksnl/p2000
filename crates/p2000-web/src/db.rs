@@ -1,4 +1,4 @@
-//! Opslag in SurrealDB: de server in LXC 104 `surrealdb` op bee (`ws://10.10.30.118:8000`, gebruiker `p2000`
+//! Opslag in SurrealDB: een aparte SurrealDB-server (`P2000WEB_DB`, bijv. `ws://192.0.2.20:8000`, gebruiker `p2000`
 //! met rol EDITOR op namespace/database `p2000`).
 //!
 //! Tabellen:
@@ -732,7 +732,7 @@ mod tests {
     }
 
     /// Draait tegen een echte server in een tijdelijke database `p2000/test_<pid>`, als root:
-    ///   P2000WEB_TEST_DB=ws://10.10.30.118:8000 P2000WEB_TEST_ROOT_PASS=... cargo test -p p2000-web
+    ///   P2000WEB_TEST_DB=ws://192.0.2.20:8000 P2000WEB_TEST_ROOT_PASS=... cargo test -p p2000-web
     #[tokio::test]
     async fn opslaan_samenvoegen_zoeken() -> Result<()> {
         let (Ok(url), Ok(pass)) = (std::env::var("P2000WEB_TEST_DB"), std::env::var("P2000WEB_TEST_ROOT_PASS")) else {

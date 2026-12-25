@@ -501,7 +501,7 @@ mod preview {
         write_png(&st, now, "preview_on_battery.png");
 
         // Statuspagina
-        use crate::sysstatus::{Iface, SysStatus, ZtNetwork, CHECKS, SERVICES};
+        use crate::sysstatus::{checks, Iface, SysStatus, ZtNetwork, SERVICES};
         let iface = |n: &str, l: &str, a: &str| Iface { name: n.into(), label: l.into(), addr: a.into() };
         let s = SysStatus {
             hostname: "Core".into(),
@@ -509,17 +509,17 @@ mod preview {
             load: "0.21".into(),
             temp_c: Some(47.0),
             ifaces: vec![
-                iface("eth1", "eth1", "10.10.30.144"),
-                iface("zt6jy4olkk", "ZubNet", "10.10.10.132"),
-                iface("zt6jy6unvg", "API tools", "172.30.81.226"),
+                iface("eth1", "eth1", "192.0.2.10"),
+                iface("ztvoorbeeld1", "ZeroTier", "198.51.100.10"),
+                iface("ztvoorbeeld2", "vrienden", "203.0.113.10"),
             ],
             zt_online: Some(true),
             zt_networks: vec![
-                ZtNetwork { name: "ZubNet".into(), status: "OK".into(), addr: "10.10.10.132".into() },
-                ZtNetwork { name: "API tools".into(), status: "OK".into(), addr: "172.30.81.226".into() },
+                ZtNetwork { name: "ZeroTier".into(), status: "OK".into(), addr: "198.51.100.10".into() },
+                ZtNetwork { name: "vrienden".into(), status: "OK".into(), addr: "203.0.113.10".into() },
             ],
             services: SERVICES.iter().map(|(_, l)| (l.to_string(), *l != "p2000-web")).collect(),
-            checks: CHECKS.iter().map(|(l, _)| (l.to_string(), true)).collect(),
+            checks: checks().into_iter().map(|(l, _)| (l, true)).collect(),
             dns_ok: true,
             ha_bridge: true,
             collected: now,

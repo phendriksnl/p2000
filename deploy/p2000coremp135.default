@@ -10,12 +10,12 @@
 # APC Back-UPS via NUT (upsd lokaal) -> ups/<node>/{status,event}
 P2000_UPS=apc@127.0.0.1:3493
 # P2000_UPS_PREFIX=ups
-# Verbinden met de lokale zenohd-router (die luistert op 7447 voor LAN/ZubNet/vrienden en heeft MQTT op 1883).
+# Verbinden met de lokale zenohd-router (die luistert op 7447 voor LAN/ZeroTier/vrienden en heeft MQTT op 1883).
 # Als client: alle verkeer via de router en diens ACL (vriendennetwerk alleen lezen).
 P2000_ZENOH_MODE=client
 P2000_CONNECT=tcp/127.0.0.1:7447
-# Op een andere P2000-node: verbinden met de CoreMP135 via ZubNet:
-# P2000_CONNECT=tcp/10.10.10.132:7447
+# Op een andere P2000-node: verbinden met de CoreMP135 (bijv. via ZeroTier):
+# P2000_CONNECT=tcp/192.0.2.10:7447
 # Zelf luisteren (alleen zonder lokale zenohd):
 # P2000_LISTEN=tcp/[::]:7447
 # P2000_ZENOH_CONFIG=/etc/p2000coremp135/zenoh.json5

@@ -71,6 +71,9 @@ cargo zigbuild --release -p p2000-web --target x86_64-unknown-linux-musl        
   eigen `google-services.json`). APK komt in `dist/android/`.
 - Uitrollen: `HOST=root@<coremp135> scripts/deploy.sh` (service + webapp op de CoreMP135) en
   `scripts/deploy-p2000.sh root@<webserver>` (webapp + frontend + APK). Alleen op verzoek.
+  Zonder argument/`HOST` lezen de scripts doelen, wachtwoordbestanden en de vriendennetwerk-interface uit het lokale,
+  niet-getrackte `${XDG_CONFIG_HOME:-~/.config}/p2000/deploy.env` (voorbeeld: `deploy/deploy.env.example`). Echte
+  waarden horen nooit in de repo; `deploy/zenohd.json5` en `deploy/friends-firewall.sh` bevatten `@VRIENDEN_IF@`.
 
 ## Controleren voor je klaar bent
 

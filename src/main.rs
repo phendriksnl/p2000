@@ -67,8 +67,8 @@ struct Args {
     #[arg(long, env = "P2000_LISTEN", value_delimiter = ',')]
     listen: Vec<String>,
 
-    /// Peers om actief mee te verbinden, bijv. tcp/10.10.10.132:7447 (komma-gescheiden).
-    /// Nodig over ZeroTier (ZubNet), waar multicast-scouting meestal niet werkt.
+    /// Peers om actief mee te verbinden, bijv. tcp/192.0.2.10:7447 (komma-gescheiden).
+    /// Nodig over ZeroTier, waar multicast-scouting meestal niet werkt.
     #[arg(long, env = "P2000_CONNECT", value_delimiter = ',')]
     connect: Vec<String>,
 

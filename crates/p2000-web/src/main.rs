@@ -1,7 +1,7 @@
 //! p2000-web — P2000-webapp voor de CoreMP135, in de stijl van 112radar.nl.
 //!
 //!   Zenoh `p2000/*/msg`, `p2000/*/status` (+ backfill uit `p2000/*/history`)
-//!     -> SurrealDB-server (LXC 104 op bee, ws://)
+//!     -> SurrealDB-server (ws://)
 //!     -> live queries -> WebSocket `/api/live` -> egui/WASM-frontend (`p2000-ui`)
 //!
 //! REST: `/api/meldingen`, `/api/nodes`, `/api/stats` (zie `p2000_model::api`). Eigen SurrealQL via
@@ -41,8 +41,8 @@ struct Args {
     #[arg(long, env = "P2000WEB_LISTEN", default_value = "0.0.0.0:8080")]
     listen: String,
 
-    /// SurrealDB-server, bijv. ws://10.10.30.118:8000.
-    #[arg(long, env = "P2000WEB_DB", default_value = "ws://10.10.30.118:8000")]
+    /// SurrealDB-server, bijv. ws://192.0.2.20:8000.
+    #[arg(long, env = "P2000WEB_DB", default_value = "ws://127.0.0.1:8000")]
     db: String,
 
     /// Database-gebruiker op namespace/database `p2000`.

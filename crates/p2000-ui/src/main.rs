@@ -29,7 +29,7 @@ fn main() {
     });
 }
 
-/// Native, om te ontwikkelen: `cargo run -p p2000-ui -- http://10.10.30.144:8080`
+/// Native, om te ontwikkelen: `cargo run -p p2000-ui -- http://192.0.2.10:8080`
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let basis = std::env::args().nth(1).unwrap_or_else(|| "http://127.0.0.1:8080".into());

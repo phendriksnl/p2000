@@ -1,8 +1,8 @@
 //! Eenvoudige Zenoh-client om de P2000-stroom te bekijken.
 //!
 //!   cargo run --example p2000_sub -- [key-expr] [connect-endpoint]
-//!   cargo run --example p2000_sub -- 'p2000/**' tcp/10.10.30.144:7447
-//!   cargo run --example p2000_sub -- history tcp/10.10.30.144:7447   # opvragen history
+//!   cargo run --example p2000_sub -- 'p2000/**' tcp/192.0.2.10:7447
+//!   cargo run --example p2000_sub -- history tcp/192.0.2.10:7447   # opvragen history
 //!   cargo run --example p2000_sub -- put:<key>=<waarde> tcp/...        # publiceren (bijv. ACL testen)
 
 use std::time::Duration;

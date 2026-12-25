@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # Synchroniseer het project naar de CoreMP135 en installeer de binaries + services (decoder en p2000-web).
-# Wachtwoorden van SurrealDB-gebruikers p2000 en p2000_lezer (VIEWER) komen uit ~/.config/surrealdb-p2000{,-lezer}-password.
+# Doel, wachtwoordbestanden (SurrealDB-gebruikers p2000 en p2000_lezer) en de ZeroTier-interface van het
+# vriendennetwerk komen uit de omgeving of uit ~/.config/p2000/deploy.env (zie deploy/deploy.env.example).
 set -euo pipefail
-HOST="${HOST:-root@10.10.30.144}"
 cd "$(dirname "$0")/.."
+. scripts/deploy-env.sh
+HOST="${HOST:-${P2000_COREMP135_HOST:-}}"
+[ -n "$HOST" ] || { echo "fout: geen doel. Zet HOST of P2000_COREMP135_HOST (omgeving of $DEPLOY_ENV)." >&2; exit 1; }
+verplicht P2000_VRIENDEN_IF
+[[ "$P2000_VRIENDEN_IF" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "fout: P2000_VRIENDEN_IF ongeldig: $P2000_VRIENDEN_IF" >&2; exit 1; }
 BIN=target/armv7-unknown-linux-musleabihf/release/p2000coremp135
 WEB=target/armv7-unknown-linux-musleabihf/release/p2000-web
 # Altijd bouwen: cargo is incrementeel, en zo gaat nooit een verouderd binary mee
@@ -18,15 +23,18 @@ scp -q "$WEB" "$HOST:/usr/local/bin/p2000-web.new"
 ssh "$HOST" 'rm -rf /usr/local/share/p2000-web.new && mkdir -p /usr/local/share/p2000-web.new'
 tar -C dist/web -czf - . | ssh "$HOST" 'tar --no-same-owner -xzf - -C /usr/local/share/p2000-web.new'
 if ! ssh "$HOST" 'test -f /etc/p2000coremp135/p2000-web.env'; then
-  printf 'P2000WEB_DB_PASS=%s\n' "$(cat "$HOME/.config/surrealdb-p2000-password")" |
+  verplicht P2000_DB_PASS_FILE
+  printf 'P2000WEB_DB_PASS=%s\n' "$(cat "$P2000_DB_PASS_FILE")" |
     ssh "$HOST" 'mkdir -p /etc/p2000coremp135 && umask 077 && cat > /etc/p2000coremp135/p2000-web.env'
 fi
 # Alleen-lezen gebruiker voor query's uit de frontend (/api/query, /api/tabel)
 if ! ssh "$HOST" 'grep -q ^P2000WEB_DB_LEZER_PASS= /etc/p2000coremp135/p2000-web.env'; then
-  printf 'P2000WEB_DB_LEZER_PASS=%s\n' "$(cat "$HOME/.config/surrealdb-p2000-lezer-password")" |
+  verplicht P2000_DB_LEZER_PASS_FILE
+  printf 'P2000WEB_DB_LEZER_PASS=%s\n' "$(cat "$P2000_DB_LEZER_PASS_FILE")" |
     ssh "$HOST" 'cat >> /etc/p2000coremp135/p2000-web.env'
 fi
-ssh "$HOST" 'set -e
+ssh "$HOST" "VRIENDEN_IF='$P2000_VRIENDEN_IF'"'
+  set -e
   mv /usr/local/bin/p2000coremp135.new /usr/local/bin/p2000coremp135
   chmod 755 /usr/local/bin/p2000coremp135
   mv /usr/local/bin/p2000-web.new /usr/local/bin/p2000-web
@@ -39,7 +47,9 @@ ssh "$HOST" 'set -e
   install -m644 p2000coremp135.service /etc/systemd/system/
   [ -f /etc/default/p2000-web ] || install -m644 p2000-web.default /etc/default/p2000-web
   install -m644 p2000-web.service /etc/systemd/system/
-  mkdir -p /etc/zenohd && install -m644 zenohd.json5 /etc/zenohd/zenohd.json5
+  # Interface van het vriendennetwerk invullen (staat niet in git)
+  mkdir -p /etc/zenohd && sed "s/@VRIENDEN_IF@/$VRIENDEN_IF/g" zenohd.json5 > /etc/zenohd/zenohd.json5.new
+  chmod 644 /etc/zenohd/zenohd.json5.new && mv /etc/zenohd/zenohd.json5.new /etc/zenohd/zenohd.json5
   # MQTT-gebruikers: alleen aanmaken als ze nog niet bestaan (wachtwoorden staan niet in git)
   if [ ! -f /etc/zenohd/mqtt-users ]; then
     umask 077
@@ -48,7 +58,8 @@ ssh "$HOST" 'set -e
     echo "MQTT-gebruikers aangemaakt in /etc/zenohd/mqtt-users"
   fi
   # Firewall vriendennetwerk
-  mkdir -p /etc/p2000coremp135 && install -m755 friends-firewall.sh /etc/p2000coremp135/
+  mkdir -p /etc/p2000coremp135 && sed "s/@VRIENDEN_IF@/$VRIENDEN_IF/g" friends-firewall.sh > /etc/p2000coremp135/friends-firewall.sh.new
+  chmod 755 /etc/p2000coremp135/friends-firewall.sh.new && mv /etc/p2000coremp135/friends-firewall.sh.new /etc/p2000coremp135/friends-firewall.sh
   install -m644 p2000-friends-firewall.service /etc/systemd/system/
   systemctl daemon-reload && systemctl enable p2000-friends-firewall >/dev/null 2>&1 && systemctl restart p2000-friends-firewall
   dpkg -s nut-server >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nut-server nut-client

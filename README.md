@@ -48,7 +48,7 @@ flowchart LR
   zenohd -- "MQTT :1883" --> ha["Home Assistant / Node-RED"]
   zenohd -- "Zenoh :7447" --> peers["andere nodes / Zenoh-clients"]
   zenohd -- "p2000/*/msg" --> web
-  subgraph server["Webserver (LXC)"]
+  subgraph server["Webserver (container)"]
     web["p2000-web (actix)"] <--> db[("SurrealDB")]
   end
   ext["PDOK · Open-Meteo · adsb.lol"] --> web
