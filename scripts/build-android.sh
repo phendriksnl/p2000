@@ -26,6 +26,8 @@ rm -rf "$APP/app/src/main/jniLibs"
 cargo ndk -t arm64-v8a -o "$APP/app/src/main/jniLibs" build --release -p p2000-ui --no-default-features --features android
 
 echo "== 2. Gradle assembleDebug (Firebase + verpakking + ondertekenen)"
+# Oude APK weg: Gradle werkt de zip anders stapsgewijs bij en laat de vorige .so (~11 MB) als dode ruimte staan
+rm -rf "$APP/app/build/outputs/apk" "$APP/app/build/intermediates/apk"
 ( cd "$APP" && gradle --no-daemon --console=plain assembleDebug )
 
 mkdir -p dist/android
