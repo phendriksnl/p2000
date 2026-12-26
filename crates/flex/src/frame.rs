@@ -84,6 +84,35 @@ pub fn woord(bits: impl IntoIterator<Item = bool>) -> u32 {
         .fold(0, |w, (i, b)| w | (u32::from(b) << i))
 }
 
+/// Aantal minst betrouwbare bits voor Chase-II in de framelaag (2^4 = 16 kandidaten per woord).
+const CHASE_P: usize = 4;
+
+/// FIW uit 32 zachte symbolen van de lucht (bit 0 = eerst ontvangen, `> 0.0` = bit 1).
+pub fn lees_fiw_zacht(zacht: &[f32]) -> Option<Fiw> {
+    if zacht.len() < 32 {
+        return None;
+    }
+    let mut w = [0.0f32; 32];
+    w.copy_from_slice(&zacht[..32]);
+    let (d, fouten) = bch::chase_lucht(&w, CHASE_P)?;
+    let som = (0..5).map(|i| (d >> (4 * i)) & 0xF).sum::<u32>() + ((d >> 20) & 1);
+    (som & 0xF == 0xF).then_some(Fiw {
+        cyclus: ((d >> 4) & 0xF) as u8,
+        frame: ((d >> 8) & 0x7F) as u8,
+        fouten,
+    })
+}
+
+/// De-interleaving bij 1600/2 met behoud van zachte waarden (LLR / discriminator).
+pub fn deinterleave_zacht(zacht: &[f32]) -> [[f32; 32]; WOORDEN] {
+    let mut w = [[0.0f32; 32]; WOORDEN];
+    for (c, &s) in zacht.iter().take(DATA_BITS).enumerate() {
+        let idx = ((c >> 5) & !7) | (c & 7);
+        w[idx][(c >> 3) & 31] = s;
+    }
+    w
+}
+
 /// De-interleaving bij 1600/2: 2816 databits → 88 ruwe codewoorden (luchtvolgorde).
 pub fn deinterleave(bits: &[bool]) -> [u32; WOORDEN] {
     let mut w = [0u32; WOORDEN];
@@ -142,24 +171,22 @@ impl Framelaag {
         if u.snelheid != Some(Snelheid::B1600F2) || zacht.len() < NA_SYNC1 {
             return u;
         }
-        let fiw_ruw = woord(zacht[FIW_START..FIW_START + 32].iter().map(|&s| s > 0.0));
-        let Some(fiw) = lees_fiw(fiw_ruw) else {
+        let Some(fiw) = lees_fiw_zacht(&zacht[FIW_START..FIW_START + 32]) else {
             return u;
         };
         u.fiw = Some(fiw);
         self.verloop_groepen(fiw);
 
-        let bits: Vec<bool> = zacht[DATA_START..NA_SYNC1]
-            .iter()
-            .map(|&s| s > 0.0)
-            .collect();
+        let data_zacht = &zacht[DATA_START..NA_SYNC1];
+        let bits: Vec<bool> = data_zacht.iter().map(|&s| s > 0.0).collect();
         let mut woorden = [None; WOORDEN];
         let ruwe = deinterleave(&bits);
+        let zachte_woorden = deinterleave_zacht(data_zacht);
         u.idle_blokken = (0..11)
             .filter(|b| matches!(ruwe[b * 8 + 7], 0 | u32::MAX))
             .collect();
-        for (w, ruw) in woorden.iter_mut().zip(ruwe) {
-            match bch::corrigeer_lucht(ruw) {
+        for (w, zw) in woorden.iter_mut().zip(zachte_woorden.iter()) {
+            match bch::chase_lucht(zw, CHASE_P) {
                 Some((d, n)) => {
                     *w = Some(d);
                     u.woorden_goed += 1;
@@ -590,8 +617,8 @@ pub(crate) mod tests {
     fn kapot_woord_kost_alleen_dat_bericht() {
         let mut f = Framelaag::new();
         let mut s = frame_symbolen(1, 2, &aln_fase(42, "abc"));
-        // woord 3 (kop) onherstelbaar: 3 bits omzetten kan miscorrigeren, dus 6
-        for k in 0..6 {
+        // woord 3 (kop) onherstelbaar: 6 bits verspreid omzetten (ook voorbij Chase-II op gelijke LLR's)
+        for k in [5, 9, 13, 17, 21, 25] {
             let c = 3 + 8 * k; // blok 0, kolom 3
             s[DATA_START + c] = -s[DATA_START + c];
         }

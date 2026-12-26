@@ -15,6 +15,7 @@ pub mod fm;
 pub mod framesync;
 pub mod keten;
 pub mod mixer;
+pub mod npz;
 pub mod resample;
 
 pub use keten::{AUDIO_FS, IQ_FS, Instelling, Ontvanger};

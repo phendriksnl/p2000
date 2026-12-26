@@ -520,6 +520,7 @@ pub struct App {
     /// Licht, donker, zachtgrijs of volgens het systeem (onthouden).
     thema_modus: crate::stijl::ThemaModus,
     /// Laatst aan de HTML doorgegeven thema (true = donker).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     html_thema: Option<bool>,
 }
 

@@ -183,7 +183,12 @@ async fn statisch_br(req: HttpRequest, dir: PathBuf, naam: &str, mime: &str) -> 
     };
     let mut res = f.set_content_type(mime.parse().expect("mime")).into_response(&req);
     res.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=300"));
+    let cache = if req.query_string().split('&').any(|p| p.starts_with("v=")) {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=300"
+    };
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     Ok(res)
 }
 

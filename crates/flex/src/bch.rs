@@ -124,6 +124,66 @@ pub fn pariteit_klopt(woord32: u32) -> bool {
     woord32.count_ones().is_multiple_of(2)
 }
 
+/// Zachte BCH-decodering (Chase-II) op 32 LLR-achtige waarden in luchtvolgorde (`> 0.0` = bit 1).
+///
+/// Neemt de `p` minst betrouwbare bits uit de 31 BCH-bits (kleinste `|zacht|`, begrensd op 8),
+/// probeert alle `2^p` omkeringen met [`corrigeer_lucht`] en kiest het geldige 32-bits codewoord
+/// (inclusief de even pariteitsbit) met de kleinste LLR-afstand. Werkt op zowel de klassieke
+/// discriminatoruitslag als de logits van een ML-demodulator.
+pub fn chase_lucht(zacht: &[f32; 32], p: usize) -> Option<(u32, u32)> {
+    let mut hard = 0u32;
+    for (i, &s) in zacht.iter().enumerate() {
+        if s > 0.0 {
+            hard |= 1u32 << i;
+        }
+    }
+    // Snelle weg: foutloos codewoord inclusief pariteit
+    if syndroom(uit_lucht(hard)) == 0 && pariteit_klopt(hard) {
+        return Some((hard & DATA_MASKER, 0));
+    }
+    let p = p.min(8);
+    let mut idx = [0usize; 31];
+    for (i, slot) in idx.iter_mut().enumerate() {
+        *slot = i;
+    }
+    idx.sort_by(|&a, &b| zacht[a].abs().total_cmp(&zacht[b].abs()));
+    // Zonder betrouwbaarheidsverschil (harde invoer, alle |zacht| gelijk) niet gokken met Chase-II:
+    // dat voorkomt extra valse acceptaties en valt veilig terug op algebraïsche 2-bit BCH.
+    let min_abs = zacht[idx[0]].abs();
+    let max_abs = zacht[idx[30]].abs();
+    if (max_abs - min_abs) <= f32::EPSILON * max_abs.max(1.0) {
+        return corrigeer_lucht(hard);
+    }
+
+    let mut beste: Option<(f32, u32, u32)> = None;
+    let combinaties = 1usize << p;
+    for masker in 0..combinaties {
+        let mut kandidaat = hard;
+        for (bit, &pos) in idx.iter().take(p).enumerate() {
+            if (masker >> bit) & 1 != 0 {
+                kandidaat ^= 1u32 << pos;
+            }
+        }
+        let Some((data, _)) = corrigeer_lucht(kandidaat) else {
+            continue;
+        };
+        let vol = codeer_lucht(data);
+        // LLR-afstand over alle 32 bits (inclusief even pariteit als extra zekerheid)
+        let mut afst = 0.0f32;
+        for (i, &s) in zacht.iter().enumerate() {
+            let bit = ((vol >> i) & 1) != 0;
+            if bit != (s > 0.0) {
+                afst += s.abs();
+            }
+        }
+        let fouten = ((vol ^ hard) & WOORD_MASKER).count_ones();
+        if beste.is_none_or(|(b_afst, _, _)| afst < b_afst) {
+            beste = Some((afst, data, fouten));
+        }
+    }
+    beste.map(|(_, data, fouten)| (data, fouten))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,5 +245,32 @@ mod tests {
         for bit in 0..N {
             assert!(gezien.insert(syndroom(1 << bit)));
         }
+    }
+
+    #[test]
+    fn chase_herstelt_drie_zwakke_bitfouten() {
+        let data = 0x15_3A5C & DATA_MASKER;
+        let goed = codeer_lucht(data);
+        // 3 fouten: harde 2-bit BCH faalt of misdecodeert naar een ander codewoord
+        let kapot = goed ^ (1 << 2) ^ (1 << 11) ^ (1 << 25);
+        assert_ne!(corrigeer_lucht(kapot).map(|(d, _)| d), Some(data));
+        let mut zacht = [0.0f32; 32];
+        for (i, s) in zacht.iter_mut().enumerate() {
+            let bit = ((kapot >> i) & 1) != 0;
+            let amp = if matches!(i, 2 | 11 | 25) { 0.1 } else { 4.0 };
+            *s = if bit { amp } else { -amp };
+        }
+        assert_eq!(chase_lucht(&zacht, 4), Some((data, 3)));
+    }
+
+    #[test]
+    fn chase_snelle_weg_voor_foutloos_woord() {
+        let data = 0x0B_CDEF & DATA_MASKER;
+        let goed = codeer_lucht(data);
+        let mut zacht = [0.0f32; 32];
+        for (i, s) in zacht.iter_mut().enumerate() {
+            *s = if (goed >> i) & 1 != 0 { 2.5 } else { -2.5 };
+        }
+        assert_eq!(chase_lucht(&zacht, 4), Some((data, 0)));
     }
 }

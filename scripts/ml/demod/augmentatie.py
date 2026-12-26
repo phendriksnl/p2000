@@ -13,16 +13,17 @@ def normaliseer_rms(z: np.ndarray) -> np.ndarray:
 
 
 def voeg_simulcast_toe(z: np.ndarray, rng: np.random.Generator, max_vertraging_s: float = 1.0 / (4 * 1600), fs: int = 25600) -> np.ndarray:
-    """Voegt 1–2 vertraagde, fasegedraaide kopieën toe (simulcast-randgebied)."""
+    """Voegt 1–2 onafhankelijke, vertraagde en fasegedraaide kopieën toe (simulcast-randgebied)."""
     aantal = int(rng.integers(1, 3))
-    uit = z.astype(np.complex64).copy()
+    bron = z.astype(np.complex64)
+    uit = bron.copy()
     max_samp = max(1, int(round(max_vertraging_s * fs)))
     for _ in range(aantal):
         d = int(rng.integers(1, max_samp + 1))
         sterkte = float(rng.uniform(0.15, 0.9))
         fase = np.exp(1j * float(rng.uniform(0, 2 * np.pi)))
-        kopie = np.zeros_like(uit)
-        kopie[d:] = uit[:-d] * (sterkte * fase)
+        kopie = np.zeros_like(bron)
+        kopie[d:] = bron[:-d] * (sterkte * fase)
         uit += kopie
     return uit
 
@@ -61,6 +62,29 @@ def u8_kwantiseer(z: np.ndarray, schaal: float = 0.25) -> np.ndarray:
     return (re + 1j * im).astype(np.complex64)
 
 
+def voeg_buurkanaal_toe(z: np.ndarray, rng: np.random.Generator, fs: int = 25600) -> np.ndarray:
+    """Voegt een zwak buurkanaalsignaal toe (smalbandige toon of verschoven draaggolf op 12,5–25 kHz)."""
+    offset = float(rng.choice([-1.0, 1.0]) * rng.uniform(9000.0, 12000.0))
+    sterkte = float(rng.uniform(0.05, 0.35))
+    t = np.arange(len(z), dtype=np.float64) / fs
+    fase = float(rng.uniform(0.0, 2.0 * np.pi))
+    stoor = (sterkte * np.exp(1j * (2.0 * np.pi * offset * t + fase))).astype(np.complex64)
+    return z + stoor
+
+
+def verschuif_subsymbool(z: np.ndarray, rng: np.random.Generator, max_shift: int = 2) -> np.ndarray:
+    """Kleine sample-verschuiving zodat het netwerk robuust blijft bij 1–2 samples klokfout."""
+    shift = int(rng.integers(-max_shift, max_shift + 1))
+    if shift == 0:
+        return z
+    uit = np.zeros_like(z)
+    if shift > 0:
+        uit[shift:] = z[:-shift]
+    else:
+        uit[:shift] = z[-shift:]
+    return uit
+
+
 def verslechter(z: np.ndarray, rng: np.random.Generator, snr_bereik=(-5.0, 20.0), fs: int = 25600) -> np.ndarray:
     """Volledige augmentatiepijplijn voor één frame."""
     y = normaliseer_rms(z)
@@ -68,11 +92,15 @@ def verslechter(z: np.ndarray, rng: np.random.Generator, snr_bereik=(-5.0, 20.0)
         y = voeg_simulcast_toe(y, rng, fs=fs)
     if rng.random() < 0.5:
         y = voeg_fading_toe(y, rng)
+    if rng.random() < 0.3:
+        y = voeg_buurkanaal_toe(y, rng, fs=fs)
     y = voeg_freq_offset_toe(y, rng, fs=fs)
     snr_db = float(rng.uniform(snr_bereik[0], snr_bereik[1]))
     y = voeg_awgn_toe(y, snr_db, rng)
     if rng.random() < 0.4:
         y = u8_kwantiseer(y, schaal=float(rng.uniform(0.15, 0.45)))
+    if rng.random() < 0.5:
+        y = verschuif_subsymbool(y, rng, max_shift=2)
     return normaliseer_rms(y)
 
 
