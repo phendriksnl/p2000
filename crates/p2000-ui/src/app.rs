@@ -1871,8 +1871,13 @@ impl App {
 
     fn filters(&mut self, ui: &mut egui::Ui) {
         let voor = self.filter.clone();
-        ui.add(egui::TextEdit::singleline(&mut self.filter.zoek).hint_text("zoeken… (a b = en, a | b = of)").desired_width(f32::INFINITY))
-            .on_hover_text(ZOEK_UITLEG);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.filter.zoek)
+                .id(egui::Id::unique("p2000-zoek"))
+                .hint_text("zoeken… (/ of Ctrl+K)")
+                .desired_width(f32::INFINITY),
+        )
+        .on_hover_text(ZOEK_UITLEG);
         if self.filter != Filter::default() {
             ui.add_space(3.0);
             if ui.small_button("Wis alle filters").clicked() {
@@ -2212,8 +2217,8 @@ impl App {
                     egui::Frame::new()
                         .fill(fill)
                         .stroke(rand)
-                        .corner_radius(7.0)
-                        .inner_margin(egui::Margin { left: 10, right: 8, top: 6, bottom: 6 })
+                        .corner_radius(10.0)
+                        .inner_margin(egui::Margin { left: 10, right: 8, top: 7, bottom: 7 })
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
@@ -2601,10 +2606,11 @@ impl App {
             .fixed_pos(rect.left_top() + egui::vec2(8.0, 8.0))
             .show(ui.ctx(), |ui| {
                 egui::Frame::new()
-                    .fill(p.vlak.gamma_multiply(0.95))
+                    .fill(p.vlak.gamma_multiply(0.96))
                     .stroke(Stroke::new(1.0, p.rand))
-                    .corner_radius(8.0)
-                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .corner_radius(11.0)
+                    .shadow(crate::stijl::schaduw(p.donker))
+                    .inner_margin(egui::Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let label = if self.kaart_paneel_open {
@@ -3472,6 +3478,24 @@ impl eframe::App for App {
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
+        }
+        // Sneltoetsen (Omnia/Valentia-patroon): `/` of Ctrl+K focust zoeken; Esc sluit de detailkaart.
+        let heeft_focus = ctx.egui_wants_keyboard_input();
+        let (zoek_toets, esc) = ctx.input(|i| {
+            let ctrl_k = (i.modifiers.ctrl || i.modifiers.mac_cmd) && i.key_pressed(egui::Key::K);
+            let slash = !heeft_focus && i.key_pressed(egui::Key::Slash);
+            (ctrl_k || slash, i.key_pressed(egui::Key::Escape))
+        });
+        if zoek_toets {
+            if crate::stijl::smal(&ctx) {
+                self.filters_venster = true;
+            } else {
+                self.filters_dicht = false;
+            }
+            ctx.memory_mut(|m| m.request_focus(egui::Id::unique("p2000-zoek")));
+        }
+        if esc && self.geselecteerd.is_some() {
+            self.geselecteerd = None;
         }
         // Node-status verloopt ook zonder events
         ctx.request_repaint_after(std::time::Duration::from_secs(5));

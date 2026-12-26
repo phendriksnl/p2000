@@ -48,59 +48,62 @@ pub struct Palet {
 
 impl Palet {
     pub fn donker() -> Self {
+        // Omnia-geïnspireerd diep nachtblauw met warm goud accent en subtiele glasranden.
         Self {
             donker: true,
-            achtergrond: Color32::from_rgb(0x12, 0x16, 0x1a),
-            chrome: Color32::from_rgb(0x16, 0x1c, 0x21),
-            vlak: Color32::from_rgb(0x1b, 0x22, 0x28),
-            vlak2: Color32::from_rgb(0x23, 0x2c, 0x33),
-            rand: Color32::from_rgb(0x2e, 0x3a, 0x42),
-            tekst: Color32::from_rgb(0xe3, 0xe7, 0xea),
-            zacht: Color32::from_rgb(0x9a, 0xa6, 0xae),
-            accent: Color32::from_rgb(0xf2, 0xa5, 0x41),
-            accent_bg: Color32::from_rgb(0x3a, 0x2d, 0x1b),
-            groen: Color32::from_rgb(0x3f, 0xc8, 0x6b),
-            rood: Color32::from_rgb(0xe5, 0x53, 0x4b),
-            rood_bg: Color32::from_rgb(0x42, 0x20, 0x20),
-            geel: Color32::from_rgb(0xf0, 0xbe, 0x3c),
+            achtergrond: Color32::from_rgb(0x0c, 0x12, 0x22),
+            chrome: Color32::from_rgb(0x12, 0x1a, 0x2e),
+            vlak: Color32::from_rgb(0x15, 0x1e, 0x35),
+            vlak2: Color32::from_rgb(0x1d, 0x28, 0x45),
+            rand: Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+            tekst: Color32::from_rgb(0xec, 0xef, 0xf6),
+            zacht: Color32::from_rgb(0x9e, 0xa8, 0xc2),
+            accent: Color32::from_rgb(0xf5, 0xb8, 0x4a),
+            accent_bg: Color32::from_rgb(0x3a, 0x2f, 0x1a),
+            groen: Color32::from_rgb(0x34, 0xd3, 0x99),
+            rood: Color32::from_rgb(0xfb, 0x71, 0x85),
+            rood_bg: Color32::from_rgb(0x45, 0x1e, 0x2a),
+            geel: Color32::from_rgb(0xfc, 0xd3, 0x4d),
         }
     }
 
     pub fn zachtgrijs() -> Self {
+        // Valentia-geïnspireerd koel leiblauw met cyaan interactie-accent.
         Self {
             donker: true,
-            achtergrond: Color32::from_rgb(0x24, 0x29, 0x2e),
-            chrome: Color32::from_rgb(0x29, 0x2f, 0x36),
-            vlak: Color32::from_rgb(0x30, 0x37, 0x3f),
-            vlak2: Color32::from_rgb(0x39, 0x41, 0x4a),
-            rand: Color32::from_rgb(0x47, 0x51, 0x5c),
-            tekst: Color32::from_rgb(0xea, 0xee, 0xf2),
-            zacht: Color32::from_rgb(0xa8, 0xb3, 0xbc),
-            accent: Color32::from_rgb(0xf2, 0xa5, 0x41),
-            accent_bg: Color32::from_rgb(0x4a, 0x3b, 0x24),
-            groen: Color32::from_rgb(0x4e, 0xd1, 0x79),
-            rood: Color32::from_rgb(0xe9, 0x64, 0x5c),
-            rood_bg: Color32::from_rgb(0x4d, 0x2c, 0x2c),
-            geel: Color32::from_rgb(0xf2, 0xc9, 0x4c),
+            achtergrond: Color32::from_rgb(0x19, 0x20, 0x30),
+            chrome: Color32::from_rgb(0x1f, 0x27, 0x3a),
+            vlak: Color32::from_rgb(0x25, 0x2e, 0x44),
+            vlak2: Color32::from_rgb(0x2e, 0x39, 0x52),
+            rand: Color32::from_rgba_unmultiplied(255, 255, 255, 28),
+            tekst: Color32::from_rgb(0xe8, 0xec, 0xf6),
+            zacht: Color32::from_rgb(0x9a, 0xa5, 0xc0),
+            accent: Color32::from_rgb(0x22, 0xd3, 0xee),
+            accent_bg: Color32::from_rgb(0x16, 0x38, 0x48),
+            groen: Color32::from_rgb(0x34, 0xd3, 0x99),
+            rood: Color32::from_rgb(0xfb, 0x71, 0x85),
+            rood_bg: Color32::from_rgb(0x44, 0x22, 0x2e),
+            geel: Color32::from_rgb(0xfb, 0xbf, 0x24),
         }
     }
 
     pub fn licht() -> Self {
+        // Omnia-geïnspireerd warm papierlicht met spierwitte kaarten en rustige warme randen.
         Self {
             donker: false,
-            achtergrond: Color32::from_rgb(0xf4, 0xf6, 0xf8),
-            chrome: Color32::from_rgb(0xeb, 0xef, 0xf3),
+            achtergrond: Color32::from_rgb(0xf6, 0xf3, 0xec),
+            chrome: Color32::from_rgb(0xef, 0xeb, 0xe2),
             vlak: Color32::WHITE,
-            vlak2: Color32::from_rgb(0xe5, 0xe9, 0xee),
-            rand: Color32::from_rgb(0xcf, 0xd6, 0xde),
-            tekst: Color32::from_rgb(0x18, 0x1e, 0x24),
-            zacht: Color32::from_rgb(0x5a, 0x65, 0x70),
+            vlak2: Color32::from_rgb(0xe9, 0xe4, 0xd9),
+            rand: Color32::from_rgba_unmultiplied(40, 30, 10, 30),
+            tekst: Color32::from_rgb(0x1b, 0x1e, 0x26),
+            zacht: Color32::from_rgb(0x5f, 0x62, 0x6c),
             accent: Color32::from_rgb(0xb8, 0x6b, 0x00),
-            accent_bg: Color32::from_rgb(0xfb, 0xeb, 0xd1),
-            groen: Color32::from_rgb(0x1e, 0x87, 0x44),
-            rood: Color32::from_rgb(0xc8, 0x32, 0x2a),
-            rood_bg: Color32::from_rgb(0xfc, 0xe3, 0xe1),
-            geel: Color32::from_rgb(0xb5, 0x81, 0x00),
+            accent_bg: Color32::from_rgb(0xfa, 0xeb, 0xce),
+            groen: Color32::from_rgb(0x0f, 0x8a, 0x5c),
+            rood: Color32::from_rgb(0xc9, 0x32, 0x46),
+            rood_bg: Color32::from_rgb(0xfc, 0xe4, 0xe7),
+            geel: Color32::from_rgb(0xb5, 0x7e, 0x00),
         }
     }
 
@@ -138,7 +141,8 @@ pub fn pas_thema_toe(ctx: &egui::Context, modus: ThemaModus) {
             v.selection.bg_fill = p.accent_bg;
             v.selection.stroke = Stroke::new(1.0, p.accent);
             v.window_stroke = Stroke::new(1.0, p.rand);
-            v.window_corner_radius = CornerRadius::same(8);
+            v.window_corner_radius = CornerRadius::same(12);
+            v.window_shadow = schaduw(p.donker);
             v.widgets.noninteractive.bg_fill = p.vlak;
             v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.rand);
             v.widgets.noninteractive.fg_stroke.color = p.tekst;
@@ -160,6 +164,16 @@ pub fn pas_thema_toe(ctx: &egui::Context, modus: ThemaModus) {
         });
     }
     ctx.set_theme(modus.naar_egui());
+}
+
+/// Zachte slagschaduw voor zwevende panelen (geïnspireerd op Omnia/Valentia).
+pub fn schaduw(donker: bool) -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(if donker { 110 } else { 38 }),
+    }
 }
 
 /// Smal scherm (telefoon): compacte navigatie.
@@ -286,8 +300,9 @@ pub fn toon_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>) {
                     egui::Frame::new()
                         .fill(bg)
                         .stroke(Stroke::new(1.0, rand))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(12, 7))
+                        .corner_radius(CornerRadius::same(10))
+                        .shadow(schaduw(p.donker))
+                        .inner_margin(Margin::symmetric(14, 8))
                         .show(ui, |ui| {
                             ui.label(RichText::new(&t.tekst).strong().color(fg));
                         });

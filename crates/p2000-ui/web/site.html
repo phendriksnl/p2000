@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P2000 — Live alarmeringen voor Nederland</title>
+<meta name="description" content="Open, snelle P2000-monitor en kaart voor Nederland: eigen ontvangers, iconografie, wind & rookpluim, query builder, replay, RSS en Android-app.">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root {
+  --bg: #0c1222;
+  --bg2: #121a2e;
+  --paneel: rgba(255, 255, 255, 0.045);
+  --paneel-hard: #151e35;
+  --rand: rgba(255, 255, 255, 0.09);
+  --rand-sterk: rgba(255, 255, 255, 0.2);
+  --tekst: #eceff6;
+  --zacht: #9ea8c2;
+  --goud: #f5b84a;
+  --goud2: #fcd34d;
+  --goed: #34d399;
+  --rood: #fb7185;
+  --blauw: #60a5fa;
+  --r: 14px;
+  --schaduw: 0 14px 42px rgba(0, 0, 0, 0.38);
+  --font: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "JetBrains Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f6f3ec;
+    --bg2: #ffffff;
+    --paneel: #ffffff;
+    --paneel-hard: #ffffff;
+    --rand: rgba(40, 30, 10, 0.12);
+    --rand-sterk: rgba(40, 30, 10, 0.24);
+    --tekst: #1b1e26;
+    --zacht: #5f626c;
+    --goud: #b86b00;
+    --goud2: #d97706;
+    --goed: #0f8a5c;
+    --rood: #c93246;
+    --blauw: #2563eb;
+    --schaduw: 0 10px 30px rgba(40, 30, 10, 0.08);
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--bg); color: var(--tekst); font-family: var(--font); line-height: 1.55; }
+body {
+  background-image:
+    radial-gradient(900px 420px at 18% -5%, rgba(245, 184, 74, 0.14), transparent 60%),
+    radial-gradient(800px 400px at 88% 8%, rgba(52, 211, 153, 0.09), transparent 60%);
+}
+a { color: inherit; text-decoration: none; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 22px; }
+
+/* Navigatie */
+header {
+  position: sticky; top: 0; z-index: 20;
+  backdrop-filter: blur(14px);
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  border-bottom: 1px solid var(--rand);
+}
+nav { display: flex; align-items: center; justify-content: space-between; height: 64px; gap: 16px; }
+.merk { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 18px; letter-spacing: -0.02em; }
+.stip { width: 9px; height: 9px; border-radius: 99px; background: var(--goed); box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.18); }
+.nav-links { display: flex; align-items: center; gap: 18px; font-size: 14px; color: var(--zacht); }
+.nav-links a:hover { color: var(--tekst); }
+@media (max-width: 680px) { .nav-links a.hide-sm { display: none; } }
+
+/* Knoppen */
+.btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 10px 18px; border-radius: 10px; font-weight: 600; font-size: 14.5px;
+  border: 1px solid var(--rand-sterk); background: var(--paneel); color: var(--tekst);
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.btn:hover { transform: translateY(-1px); border-color: var(--goud); }
+.btn.primair {
+  background: var(--goud); color: #1a1204; border-color: transparent;
+  box-shadow: 0 8px 24px rgba(245, 184, 74, 0.25);
+}
+.btn.primair:hover { background: var(--goud2); }
+.btn.klein { padding: 7px 14px; font-size: 13.5px; }
+
+/* Hero */
+.hero { padding: 68px 0 42px; text-align: center; }
+.kicker {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 5px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+  color: var(--goud); background: rgba(245, 184, 74, 0.12); border: 1px solid rgba(245, 184, 74, 0.28);
+  margin-bottom: 20px;
+}
+h1 {
+  margin: 0 auto 16px; max-width: 780px;
+  font-size: clamp(32px, 5.4vw, 56px); line-height: 1.08; letter-spacing: -0.03em; font-weight: 800;
+}
+.lead { margin: 0 auto 28px; max-width: 660px; font-size: clamp(16px, 2vw, 19px); color: var(--zacht); }
+.acties { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 36px; }
+
+/* Live tellers */
+.kpis {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;
+  margin: 18px 0 48px;
+}
+@media (max-width: 720px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.kpi {
+  background: var(--paneel); border: 1px solid var(--rand); border-radius: var(--r);
+  padding: 16px 18px; text-align: left; box-shadow: var(--schaduw);
+}
+.kpi .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--zacht); font-weight: 700; }
+.kpi .val { font-size: 28px; font-weight: 800; font-family: var(--mono); margin-top: 4px; letter-spacing: -0.02em; }
+.kpi .sub { font-size: 12px; color: var(--zacht); margin-top: 2px; }
+
+/* Secties & kaarten */
+section { padding: 36px 0; }
+.sec-kop { margin-bottom: 20px; }
+.sec-kop h2 { margin: 0 0 6px; font-size: clamp(22px, 3vw, 30px); letter-spacing: -0.02em; }
+.sec-kop p { margin: 0; color: var(--zacht); max-width: 640px; }
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 860px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+.kaart {
+  background: var(--paneel); border: 1px solid var(--rand); border-radius: var(--r);
+  padding: 20px; transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.kaart:hover { border-color: var(--rand-sterk); transform: translateY(-2px); }
+.kaart h3 { margin: 0 0 6px; font-size: 16.5px; letter-spacing: -0.01em; }
+.kaart p { margin: 0; color: var(--zacht); font-size: 14px; }
+.badge-rij { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chip {
+  font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--rand); background: var(--paneel-hard); color: var(--zacht);
+}
+.chip.ambu { color: #facc15; border-color: rgba(250, 204, 21, 0.35); }
+.chip.brw { color: #fb7185; border-color: rgba(251, 113, 133, 0.35); }
+.chip.pol { color: #60a5fa; border-color: rgba(96, 165, 250, 0.35); }
+
+/* Live feed preview */
+.feed { display: flex; flex-direction: column; gap: 8px; }
+.rij {
+  display: grid; grid-template-columns: auto auto 1fr; gap: 10px; align-items: center;
+  padding: 12px 14px; border-radius: 12px; background: var(--paneel); border: 1px solid var(--rand);
+  font-size: 13.5px;
+}
+.rij .tijd { font-family: var(--mono); color: var(--zacht); font-size: 12.5px; white-space: nowrap; }
+.rij .disc { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.03em; }
+.rij .disc.ambulance { background: #facc15; color: #1a1204; }
+.rij .disc.brandweer { background: #e63946; color: #fff; }
+.rij .disc.politie { background: #2563eb; color: #fff; }
+.rij .disc.knrm { background: #f97316; color: #fff; }
+.rij .disc.onbekend { background: #475569; color: #fff; }
+.rij .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Footer */
+footer {
+  margin-top: 56px; padding: 28px 0 42px;
+  border-top: 1px solid var(--rand); color: var(--zacht); font-size: 13px;
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
+}
+footer a:hover { color: var(--goud); }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <nav>
+      <a class="merk" href="/site.html"><span class="stip"></span>P2000</a>
+      <div class="nav-links">
+        <a class="hide-sm" href="#functies">Functies</a>
+        <a class="hide-sm" href="#lagen">Kaartlagen</a>
+        <a class="hide-sm" href="#live">Live</a>
+        <a class="hide-sm" href="/android.html">Android</a>
+        <a class="btn primair klein" href="/">Open de app →</a>
+      </div>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <div class="kicker"><span class="stip"></span> Live vanuit eigen RTL-SDR &amp; FLEX-ontvangers</div>
+    <h1>Alle P2000-alarmeringen in één snelle, open interface.</h1>
+    <p class="lead">Gebouwd in Rust en WebAssembly. Eigen kaarticonografie, windstroomlijnen en rookpluim-kegels, snelle full-text zoekindex, Query Builder, replay en een native Android-app met pushmeldingen.</p>
+    <div class="acties">
+      <a class="btn primair" href="/">Open live web-app</a>
+      <a class="btn" href="/#kaart">Direct naar de kaart</a>
+      <a class="btn" href="/android.html">Download Android-APK</a>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="lbl">Laatste 24 uur</div><div class="val" id="k-totaal">—</div><div class="sub">meldingen verwerkt</div></div>
+      <div class="kpi"><div class="lbl">Hoge spoed</div><div class="val" id="k-a1" style="color:var(--rood)">—</div><div class="sub">A1 / P1 alarmeringen</div></div>
+      <div class="kpi"><div class="lbl">Ontvangers</div><div class="val" id="k-nodes" style="color:var(--goed)">—</div><div class="sub">nodes live online</div></div>
+      <div class="kpi"><div class="lbl">Kaartlagen</div><div class="val" style="color:var(--goud)">11</div><div class="sub">incl. wind, luchtfoto &amp; verkeer</div></div>
+    </div>
+  </section>
+
+  <section id="functies">
+    <div class="sec-kop">
+      <h2>Ontworpen voor overzicht</h2>
+      <p>Eén Rust/egui-codebase voor browser, desktop en Android — zonder advertenties of tracking.</p>
+    </div>
+    <div class="grid">
+      <div class="kaart">
+        <h3>Eigen iconografie</h3>
+        <p>56 handgeschreven vectoriconen gebundeld in één atlas: direct herkenbare pins per soort incident, clusters met discipline-ring en uitwaaieren op drukke plekken.</p>
+        <div class="badge-rij"><span class="chip ambu">Ambulance</span><span class="chip brw">Brandweer</span><span class="chip pol">Politie</span></div>
+      </div>
+      <div class="kaart">
+        <h3>Razendsnel zoeken &amp; analyse</h3>
+        <p>Trigram full-text index in SurrealDB, een klikbare Query Builder met CSV-export, vrije SurrealQL-tab (alleen lezen) en per-uur gecachete statistiek.</p>
+      </div>
+      <div class="kaart">
+        <h3>Meldingen, replay &amp; wallboard</h3>
+        <p>Klik op een melding om direct de kaart te centreren, kijk een hele dag terug met replay, of zet een schermvullend wallboard aan met RSS-ticker.</p>
+      </div>
+      <div class="kaart">
+        <h3>Web-push, Android &amp; RSS</h3>
+        <p>Kies per discipline, prioriteit, regio of capcode welke meldingen een melding op je telefoon geven — of abonneer je op een gefilterde RSS-feed.</p>
+      </div>
+      <div class="kaart">
+        <h3>Open API &amp; live streams</h3>
+        <p>Publieke REST-API, WebSocket (<code>/api/live</code>), Server-Sent Events (<code>/api/sse</code>) en deelbare OpenGraph-links met automatisch gegenereerd kaartje.</p>
+      </div>
+      <div class="kaart">
+        <h3>Alleen ontvangen, eigen keten</h3>
+        <p>Meldingen komen van eigen RTL-SDR- en T-Echo-ontvangers via Zenoh naar SurrealDB. Geen echte ruwe opnames of privégegevens in de publieke repo.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="lagen">
+    <div class="sec-kop">
+      <h2>Elf kaartlagen met één-klik presets</h2>
+      <p>Kies snel <strong>Brand</strong>, <strong>Water</strong> of <strong>Weg</strong>, of combineer alle publieke datalagen zonder API-sleutel.</p>
+    </div>
+    <div class="grid">
+      <div class="kaart"><h3>Achtergrond</h3><p>PDOK BRT-achtergrondkaart of haarscherpe <strong>PDOK Luchtfoto HR</strong> (~8 cm/px) voor diepe zoom op gebouwen en buitengebied.</p></div>
+      <div class="kaart"><h3>Weer &amp; Lucht</h3><p>Windy-stijl <strong>windstroomlijnen</strong> (Open-Meteo, werkt op alle zoomlagen), automatische <strong>rookpluim-kegel</strong> bij brand, <strong>buienradar</strong>, <strong>luchtkwaliteit</strong> en optionele <strong>KNMI-alerts</strong>.</p></div>
+      <div class="kaart"><h3>Infrastructuur</h3><p>Live <strong>verkeer &amp; files</strong> langs echte weg-polylines, <strong>ADS-B helikopters</strong>, <strong>OpenSeaMap vaargeulen</strong>, <strong>MMT/posten</strong> (4 Lifeliner-bases) en <strong>608 C2000-opstelpunten</strong>.</p></div>
+    </div>
+  </section>
+
+  <section id="live">
+    <div class="sec-kop">
+      <h2>Laatste meldingen</h2>
+      <p>Rechtstreeks uit <code>/api/meldingen</code>. Klik om de volledige app te openen.</p>
+    </div>
+    <div class="feed" id="feed">
+      <div class="rij"><span class="tijd">—</span><span class="disc onbekend">laden</span><span class="txt">Live meldingen ophalen…</span></div>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  <div>P2000 — open hobbyproject · Rust, SurrealDB, egui/WASM &amp; PDOK</div>
+  <div style="display:flex;gap:16px">
+    <a href="/#api">API</a>
+    <a href="/android.html">Android</a>
+    <a href="https://github.com/phendriksnl/p2000">GitHub</a>
+  </div>
+</footer>
+
+<script>
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+fetch('/api/stats?uren=24').then(r => r.json()).then(s => {
+  document.getElementById('k-totaal').textContent = (s.totaal ?? 0).toLocaleString('nl-NL');
+  const a1 = (s.per_prio || []).find(t => t.sleutel === 'high');
+  document.getElementById('k-a1').textContent = (a1 ? a1.aantal : 0).toLocaleString('nl-NL');
+}).catch(() => {});
+fetch('/api/nodes').then(r => r.json()).then(ns => {
+  const nu = Date.now() / 1000;
+  const on = ns.filter(n => n.serial_connected && (nu - Date.parse(n.updated_at) / 1000) < 90).length;
+  document.getElementById('k-nodes').textContent = on + '/' + ns.length;
+}).catch(() => {});
+fetch('/api/meldingen?limit=6').then(r => r.json()).then(ms => {
+  const el = document.getElementById('feed');
+  el.innerHTML = ms.map(m => {
+    const t = new Date(m.tijd).toLocaleTimeString('nl-NL', {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+    const d = esc(m.discipline || 'onbekend');
+    return `<a class="rij" href="/melding/${esc(m.id)}"><span class="tijd">${esc(t)}</span><span class="disc ${d}">${d}</span><span class="txt">${esc(m.tekst)}</span></a>`;
+  }).join('') || '<div class="rij"><span class="tijd">—</span><span class="disc onbekend">leeg</span><span class="txt">Geen recente meldingen.</span></div>';
+}).catch(() => {});
+</script>
+</body>
+</html>
