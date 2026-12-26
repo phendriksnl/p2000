@@ -356,6 +356,10 @@ pub struct App {
     generatie: u64,
     laden: bool,
     alles_geladen: bool,
+    /// Maximaal aantal meldingen dat in de lijst wordt getoond (kaart toont alle geladen meldingen).
+    lijst_limiet: usize,
+    /// Laatst gemeten kaarthoogte per melding-id en uitgeklapte toestand, voor virtualisatie in `lijst()`.
+    lijst_hoogtes: BTreeMap<String, (bool, f32)>,
 
     tab: Tab,
     weergave: Weergave,
@@ -586,6 +590,8 @@ impl App {
             generatie: 0,
             laden: false,
             alles_geladen: false,
+            lijst_limiet: 100,
+            lijst_hoogtes: BTreeMap::new(),
             tab,
             weergave,
             vensters,
@@ -724,6 +730,8 @@ impl App {
         self.generatie += 1;
         self.laden = true;
         self.alles_geladen = false;
+        self.lijst_limiet = 100;
+        self.lijst_hoogtes.clear();
         let generatie = self.generatie;
         self.haal(ctx, &format!("/api/meldingen?{}", self.filter.query(PAGINA, None, None)), move |r| Inbox::Lijst {
             generatie,
@@ -2179,8 +2187,25 @@ impl App {
         let mut klik = None;
         let mut popup = None;
         let mut gedeeld = false;
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for m in &self.meldingen {
+        let mut toon_meer = false;
+        let totaal = self.meldingen.len();
+        let max_toon = self.lijst_limiet.min(totaal);
+        let p = crate::stijl::Palet::van(ui);
+        egui::ScrollArea::vertical().auto_shrink(false).show_viewport(ui, |ui, viewport| {
+            // Item-spacing buiten de kaarten op 0 zodat onze hoogte-schattingen pixel-exact overeenkomen.
+            let basis_spacing = ui.spacing().item_spacing;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let buffer = 200.0;
+            let y_min = viewport.top() - buffer;
+            let y_max = viewport.bottom() + buffer;
+            let mut y = 0.0f32;
+            let mut skip_boven = 0.0f32;
+            let mut skip_onder = 0.0f32;
+            let mut boven_klaar = false;
+            let breedte = ui.available_width();
+            let gap = 4.0;
+
+            for m in self.meldingen.iter().take(max_toon) {
                 // "In de buurt" (web): afstand tot de eigen locatie; buiten de straal overslaan.
                 #[cfg(target_arch = "wasm32")]
                 let afstand = if self.buurt {
@@ -2195,8 +2220,28 @@ impl App {
                         _ => continue,
                     }
                 }
-                let p = crate::stijl::Palet::van(ui);
                 let sel = self.geselecteerd.as_deref() == Some(&m.id);
+                let h_schatting = match self.lijst_hoogtes.get(&m.id) {
+                    Some(&(was_sel, h)) if was_sel == sel => h,
+                    _ => if sel { 145.0 } else { 62.0 },
+                };
+                if y + h_schatting < y_min {
+                    skip_boven += h_schatting + gap;
+                    y += h_schatting + gap;
+                    continue;
+                }
+                if y > y_max {
+                    skip_onder += h_schatting + gap;
+                    y += h_schatting + gap;
+                    continue;
+                }
+                if !boven_klaar {
+                    if skip_boven > 0.0 {
+                        ui.allocate_exact_size(egui::vec2(breedte, skip_boven), egui::Sense::hover());
+                    }
+                    boven_klaar = true;
+                }
+
                 let vers = self.vers.get(&m.id).map(|t| (1.0 - (nu - t) / 30.0).clamp(0.0, 1.0) as f32);
                 let mut fill = p.vlak;
                 if let Some(v) = vers {
@@ -2210,15 +2255,16 @@ impl App {
                 } else {
                     Stroke::new(1.0, p.rand)
                 };
-                // De hele melding is aanklikbaar (selecteren en de kaart ernaast erop centreren). Een scope met `sense`
-                // registreert zijn klikvlak vóór de inhoud, zodat de knoppen erin zelf aanklikbaar blijven.
+                // De hele melding is aanklikbaar (selecteren, uitklappen en de kaart ernaast erop centreren).
+                // Een scope met `sense` registreert zijn klikvlak vóór de inhoud, zodat knoppen erin aanklikbaar blijven.
                 let kaart_r = ui.scope_builder(egui::UiBuilder::new().id_salt(("melding", &m.id)).sense(egui::Sense::click()), |ui| {
+                    ui.spacing_mut().item_spacing = basis_spacing;
                     ui.style_mut().interaction.selectable_labels = false;
                     egui::Frame::new()
                         .fill(fill)
                         .stroke(rand)
                         .corner_radius(10.0)
-                        .inner_margin(egui::Margin { left: 10, right: 8, top: 7, bottom: 7 })
+                        .inner_margin(egui::Margin { left: 10, right: 8, top: if sel { 7 } else { 5 }, bottom: if sel { 7 } else { 5 } })
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
@@ -2227,33 +2273,37 @@ impl App {
                                 if m.prio != Prio::Unknown {
                                     badge(ui, m.prio.as_str(), prio_kleur(m.prio));
                                 }
-                                if let Some(a) = adres(&m.tekst) {
-                                    let tex = crate::iconen::textuur(ui.ctx());
-                                    let (r, resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
-                                    if resp.hovered() {
-                                        ui.painter().rect_filled(r, 4.0, p.vlak2);
-                                    }
-                                    crate::iconen::teken(
-                                        ui.painter(),
-                                        &tex,
-                                        crate::iconen::index("ui-kaartpin"),
-                                        r.shrink(2.0),
-                                        p.accent,
-                                    );
-                                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("kaart: {}", a.tekst())).clicked() {
-                                        popup = Some((m.clone(), a));
+                                if sel {
+                                    if let Some(a) = adres(&m.tekst) {
+                                        let tex = crate::iconen::textuur(ui.ctx());
+                                        let (r, resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                                        if resp.hovered() {
+                                            ui.painter().rect_filled(r, 4.0, p.vlak2);
+                                        }
+                                        crate::iconen::teken(
+                                            ui.painter(),
+                                            &tex,
+                                            crate::iconen::index("ui-kaartpin"),
+                                            r.shrink(2.0),
+                                            p.accent,
+                                        );
+                                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("kaart: {}", a.tekst())).clicked() {
+                                            popup = Some((m.clone(), a));
+                                        }
                                     }
                                 }
-                                if let Some(p) = &m.plaats {
-                                    ui.label(RichText::new(p).strong());
+                                if let Some(pl) = &m.plaats {
+                                    ui.label(RichText::new(pl).strong());
                                 }
                                 #[cfg(target_arch = "wasm32")]
                                 if let Some(d) = afstand {
                                     ui.label(RichText::new(format!("📍 {d:.1} km")).small().weak());
                                 }
-                                if let Some(l) = m.locatie.as_ref().filter(|l| !l.gemeente.is_empty() && m.plaats.as_deref() != Some(l.gemeente.as_str())) {
-                                    ui.label(RichText::new(format!("gem. {}", l.gemeente)).small())
-                                        .on_hover_text(format!("{} ({})", l.naam, l.precisie));
+                                if sel {
+                                    if let Some(l) = m.locatie.as_ref().filter(|l| !l.gemeente.is_empty() && m.plaats.as_deref() != Some(l.gemeente.as_str())) {
+                                        ui.label(RichText::new(format!("gem. {}", l.gemeente)).small())
+                                            .on_hover_text(format!("{} ({})", l.naam, l.precisie));
+                                    }
                                 }
                                 if let Some(i) = &m.incident {
                                     crate::iconen::klein(ui, Some(i), discipline_kleur(&m.discipline), 15.0);
@@ -2264,63 +2314,67 @@ impl App {
                                         bundel_open = Some(b.clone());
                                     }
                                 }
-                                if let Some(z) = &m.ziekenhuis {
-                                    ui.label(RichText::new(format!("→ {z}")).small()).on_hover_text("bestemming (ziekenhuis)");
-                                }
-                                let tex = crate::iconen::textuur(ui.ctx());
-                                let (r, resp) = ui.allocate_exact_size(egui::vec2(46.0, 18.0), egui::Sense::click());
-                                ui.painter().rect(r, 4.0, if resp.hovered() { p.accent_bg } else { p.vlak2 }, Stroke::new(0.8, p.rand), egui::StrokeKind::Inside);
-                                crate::iconen::teken(
-                                    ui.painter(),
-                                    &tex,
-                                    crate::iconen::index("ui-deel"),
-                                    egui::Rect::from_center_size(egui::pos2(r.left() + 10.0, r.center().y), egui::vec2(11.0, 11.0)),
-                                    p.zacht,
-                                );
-                                ui.painter().text(
-                                    egui::pos2(r.left() + 19.0, r.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    "deel",
-                                    egui::FontId::proportional(11.0),
-                                    p.tekst,
-                                );
-                                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("deel deze melding (link met kaartje)").clicked() {
-                                    deel_link(ui.ctx(), &format!("{}/melding/{}", self.basis, m.id));
-                                    gedeeld = true;
-                                }
-                                if let Some(r) = m.regio {
-                                    ui.label(RichText::new(regio::naam(r)).small().weak())
-                                        .on_hover_text("veiligheidsregio (afgeleid uit plaats of eenheidsnummer)");
+                                if sel {
+                                    if let Some(z) = &m.ziekenhuis {
+                                        ui.label(RichText::new(format!("→ {z}")).small()).on_hover_text("bestemming (ziekenhuis)");
+                                    }
+                                    let tex = crate::iconen::textuur(ui.ctx());
+                                    let (r, resp) = ui.allocate_exact_size(egui::vec2(46.0, 18.0), egui::Sense::click());
+                                    ui.painter().rect(r, 4.0, if resp.hovered() { p.accent_bg } else { p.vlak2 }, Stroke::new(0.8, p.rand), egui::StrokeKind::Inside);
+                                    crate::iconen::teken(
+                                        ui.painter(),
+                                        &tex,
+                                        crate::iconen::index("ui-deel"),
+                                        egui::Rect::from_center_size(egui::pos2(r.left() + 10.0, r.center().y), egui::vec2(11.0, 11.0)),
+                                        p.zacht,
+                                    );
+                                    ui.painter().text(
+                                        egui::pos2(r.left() + 19.0, r.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        "deel",
+                                        egui::FontId::proportional(11.0),
+                                        p.tekst,
+                                    );
+                                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("deel deze melding (link met kaartje)").clicked() {
+                                        deel_link(ui.ctx(), &format!("{}/melding/{}", self.basis, m.id));
+                                        gedeeld = true;
+                                    }
+                                    if let Some(r) = m.regio {
+                                        ui.label(RichText::new(regio::naam(r)).small().weak())
+                                            .on_hover_text("veiligheidsregio (afgeleid uit plaats of eenheidsnummer)");
+                                    }
                                 }
                                 if m.beschadigd {
                                     ui.label(RichText::new("⚠ bitfouten").small().weak());
                                 }
                             });
-                            meldingtekst(ui, &m.tekst, 15.0);
-                            if let Some(w) = &m.weer {
-                                ui.label(RichText::new(format!("🌦 {}", w.kort())).small().weak())
-                                    .on_hover_text(format!("weer bij binnenkomst (Open-Meteo); windstoten {:.0} km/u", w.windstoten_kmh));
+                            meldingtekst(ui, &m.tekst, if sel { 15.0 } else { 14.0 });
+                            if sel {
+                                if let Some(w) = &m.weer {
+                                    ui.label(RichText::new(format!("🌦 {}", w.kort())).small().weak())
+                                        .on_hover_text(format!("weer bij binnenkomst (Open-Meteo); windstoten {:.0} km/u", w.windstoten_kmh));
+                                }
+                                // Eenheden (capcode.nl) met omschrijving; overige capcodes kaal
+                                for e in &m.eenheden {
+                                    ui.label(RichText::new(format!("▸ {}", e.kort())).small())
+                                        .on_hover_text(format!("{} · {} · capcode.nl", e.discipline, e.regio));
+                                }
+                                let kaal: Vec<String> = m
+                                    .capcodes
+                                    .iter()
+                                    .filter(|c| !m.eenheden.iter().any(|e| e.capcode == **c))
+                                    .map(|c| format!("{c:07}"))
+                                    .collect();
+                                let mut onder = kaal.join(" ");
+                                if !onder.is_empty() {
+                                    onder += "  ·  ";
+                                }
+                                onder += &m.nodes.join(", ");
+                                if let Some(r) = m.rssi {
+                                    onder += &format!("  ·  {r:.0} dBm");
+                                }
+                                ui.label(RichText::new(onder).small().weak());
                             }
-                            // Eenheden (capcode.nl) met omschrijving; overige capcodes kaal
-                            for e in &m.eenheden {
-                                ui.label(RichText::new(format!("▸ {}", e.kort())).small())
-                                    .on_hover_text(format!("{} · {} · capcode.nl", e.discipline, e.regio));
-                            }
-                            let kaal: Vec<String> = m
-                                .capcodes
-                                .iter()
-                                .filter(|c| !m.eenheden.iter().any(|e| e.capcode == **c))
-                                .map(|c| format!("{c:07}"))
-                                .collect();
-                            let mut onder = kaal.join(" ");
-                            if !onder.is_empty() {
-                                onder += "  ·  ";
-                            }
-                            onder += &m.nodes.join(", ");
-                            if let Some(r) = m.rssi {
-                                onder += &format!("  ·  {r:.0} dBm");
-                            }
-                            ui.label(RichText::new(onder).small().weak());
                         })
                 });
                 if kaart_r.response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -2333,17 +2387,35 @@ impl App {
                     egui::CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 },
                     discipline_kleur(&m.discipline),
                 );
-                ui.add_space(4.0);
+                let gemeten = rect.height();
+                self.lijst_hoogtes.insert(m.id.clone(), (sel, gemeten));
+                y += gemeten + gap;
+                ui.add_space(gap);
             }
+            if !boven_klaar && skip_boven > 0.0 {
+                ui.allocate_exact_size(egui::vec2(breedte, skip_boven), egui::Sense::hover());
+            }
+            if skip_onder > 0.0 {
+                ui.allocate_exact_size(egui::vec2(breedte, skip_onder), egui::Sense::hover());
+            }
+            ui.spacing_mut().item_spacing = basis_spacing;
             ui.add_space(6.0);
             if self.laden {
                 ui.spinner();
             } else if self.meldingen.is_empty() {
                 crate::stijl::lege_staat(ui, "Geen meldingen", "Pas de filters aan of wacht op nieuwe P2000-oproepen.");
+            } else if max_toon < totaal {
+                let nog = (totaal - max_toon).min(100);
+                if ui.button(format!("Toon nog {nog} ({max_toon} van {totaal} getoond)")).clicked() {
+                    toon_meer = true;
+                }
             } else if !self.alles_geladen && ui.button("Meer laden").clicked() {
                 klik = Some(String::new());
             }
         });
+        if toon_meer {
+            self.lijst_limiet += 100;
+        }
         if let Some((m, a)) = popup {
             open_popup(&mut self.popups, &m, a);
         }
