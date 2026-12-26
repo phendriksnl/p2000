@@ -9,6 +9,7 @@ pub mod builder;
 pub mod geo;
 pub mod iconen;
 pub mod kaartlagen;
+pub mod lagen;
 pub mod replay;
 pub mod stijl;
 pub mod tabel;

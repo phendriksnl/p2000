@@ -198,6 +198,8 @@ pub enum Inbox {
     Masten(Result<Vec<Mast>, String>),
     /// Open-Meteo wind- en neerslagrooster over Nederland (Windy-stijl vectorlaag).
     Wind(Result<crate::wind::WindVeld, String>),
+    /// Open-Meteo luchtkwaliteit (PM2.5, PM10, NO₂, European AQI).
+    Lucht(Result<crate::lagen::LuchtVeld, String>),
 }
 
 /// Optioneel opstelpunt/zendmast voor de kaartlaag (uit `/api/masten`).
@@ -367,6 +369,9 @@ pub struct App {
     geselecteerd: Option<String>,
     geo: Geocoder,
     tegels: HttpTiles,
+    /// PDOK Luchtfoto-achtergrond (optioneel, werkt op diepe zoom ~8 cm/px).
+    luchtfoto_tegels: HttpTiles,
+    luchtfoto: bool,
     kaart: MapMemory,
     kaartlaag: Laag,
     /// Open incidentvensters: bundel-id en (zodra geladen) de meldingen.
@@ -434,6 +439,15 @@ pub struct App {
     wind_tonen: bool,
     wind_veld: Option<crate::wind::WindVeld>,
     wind_gehaald: f64,
+    /// OpenSeaMap vaargeul-/zeekaartoverlay.
+    seamap_tegels: HttpTiles,
+    seamap_tonen: bool,
+    /// Luchtkwaliteit (Open-Meteo Air Quality, 6×6-rooster).
+    lucht_tonen: bool,
+    lucht_veld: Option<crate::lagen::LuchtVeld>,
+    lucht_gehaald: f64,
+    /// Steunpuntenlaag (4 Lifeliner-bases met H + posten uit de meldingen).
+    steunpunten_tonen: bool,
     /// Huidig RainViewer-radarpad; leeg = nog niet opgehaald.
     radar_pad: String,
     /// Tijd (egui) van de laatste radar-info-ophaal.
@@ -573,6 +587,8 @@ impl App {
             geselecteerd: None,
             geo: Geocoder::default(),
             tegels: maak_tegels(cc.egui_ctx.clone()),
+            luchtfoto_tegels: maak_luchtfoto_tegels(cc.egui_ctx.clone()),
+            luchtfoto: cc.storage.and_then(|s| eframe::get_value(s, "luchtfoto")).unwrap_or(false),
             kaart,
             kaartlaag: cc.storage.and_then(|s| eframe::get_value(s, "kaartlaag")).unwrap_or_default(),
             bundels: Vec::new(),
@@ -609,6 +625,12 @@ impl App {
             wind_tonen: cc.storage.and_then(|st| eframe::get_value(st, "wind_tonen")).unwrap_or(false),
             wind_veld: None,
             wind_gehaald: f64::NEG_INFINITY,
+            seamap_tegels: maak_seamap_tegels(cc.egui_ctx.clone()),
+            seamap_tonen: cc.storage.and_then(|st| eframe::get_value(st, "seamap_tonen")).unwrap_or(false),
+            lucht_tonen: cc.storage.and_then(|st| eframe::get_value(st, "lucht_tonen")).unwrap_or(false),
+            lucht_veld: None,
+            lucht_gehaald: f64::NEG_INFINITY,
+            steunpunten_tonen: cc.storage.and_then(|st| eframe::get_value(st, "steunpunten_tonen")).unwrap_or(false),
             radar_pad: String::new(),
             radar_gehaald: f64::NEG_INFINITY,
             radar_tegels: None,
@@ -755,6 +777,8 @@ impl App {
                 Inbox::Masten(Err(_)) => {}
                 Inbox::Wind(Ok(v)) => self.wind_veld = Some(v),
                 Inbox::Wind(Err(_)) => {}
+                Inbox::Lucht(Ok(v)) => self.lucht_veld = Some(v),
+                Inbox::Lucht(Err(_)) => {}
                 Inbox::Lopend(Ok(v)) => self.lopend = v,
                 Inbox::Lopend(Err(e)) => self.fout = Some(format!("lopende incidenten laden: {e}")),
                 Inbox::Feed(Ok(v)) => {
@@ -964,6 +988,36 @@ fn smal(ctx: &egui::Context) -> bool {
 /// met webpki-roots mee.
 fn maak_tegels(ctx: egui::Context) -> HttpTiles {
     let bron = geo::Brt("standaard");
+    #[cfg(target_os = "android")]
+    {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+        let opties = walkers::HttpOptions { tls: Some(tls), ..Default::default() };
+        return HttpTiles::with_options(bron, opties, ctx);
+    }
+    #[cfg(not(target_os = "android"))]
+    HttpTiles::new(bron, ctx)
+}
+
+/// Tegelbron voor OpenSeaMap (vaargeulen, boeien, havens).
+fn maak_seamap_tegels(ctx: egui::Context) -> HttpTiles {
+    let bron = crate::lagen::OpenSeaMap;
+    #[cfg(target_os = "android")]
+    {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+        let opties = walkers::HttpOptions { tls: Some(tls), ..Default::default() };
+        return HttpTiles::with_options(bron, opties, ctx);
+    }
+    #[cfg(not(target_os = "android"))]
+    HttpTiles::new(bron, ctx)
+}
+
+/// Tegelbron voor PDOK Luchtfoto (Actueel_orthoHR), zelfde Android-TLS-afhandeling als `maak_tegels`.
+fn maak_luchtfoto_tegels(ctx: egui::Context) -> HttpTiles {
+    let bron = geo::Luchtfoto;
     #[cfg(target_os = "android")]
     {
         let mut roots = rustls::RootCertStore::empty();
@@ -2426,6 +2480,21 @@ impl App {
                 ctx.request_repaint();
             });
         }
+        // Luchtkwaliteit (Open-Meteo Air Quality): elke 30 min verversen zolang de laag aan staat.
+        if self.lucht_tonen && ui.input(|i| i.time) - self.lucht_gehaald > 1800.0 {
+            self.lucht_gehaald = ui.input(|i| i.time);
+            let tx = self.tx.clone();
+            let ctx = ui.ctx().clone();
+            ehttp::fetch(ehttp::Request::get(crate::lagen::aq_url()), move |res| {
+                let uit = match res {
+                    Ok(r) if r.ok => crate::lagen::parse_aq(&r.bytes),
+                    Ok(r) => Err(format!("lucht HTTP {}", r.status)),
+                    Err(e) => Err(e),
+                };
+                let _ = tx.send(Inbox::Lucht(uit));
+                ctx.request_repaint();
+            });
+        }
         // Optionele mastenlaag pas ophalen als de gebruiker hem aanzet.
         if self.masten_tonen && !self.masten_gehaald {
             self.masten_gehaald = true;
@@ -2433,15 +2502,53 @@ impl App {
         }
         let mut klik = None;
         let nl = lon_lat(5.29, 52.13);
-        let mut map = Map::new(Some(&mut self.tegels), &mut self.kaart, nl);
+        // Rookpluim-/gaswolk-kegel bij geselecteerde brand-/stank-/gevaarlijke-stofmelding (weer van de melding of live windveld)
+        let pluim = self
+            .geselecteerd
+            .as_ref()
+            .and_then(|id| self.meldingen.iter().find(|m| &m.id == id))
+            .filter(|m| crate::wind::heeft_pluim(m.incident.as_deref()))
+            .and_then(|m| {
+                let pos = geo::positie(m, &self.geo)?;
+                if let Some(w) = &m.weer {
+                    Some(crate::wind::Rookpluim { oorsprong: pos, wind_van_deg: w.windrichting, kmh: w.wind_kmh, stoten: w.windstoten_kmh })
+                } else {
+                    let wp = self.wind_veld.as_ref()?.op(pos.y(), pos.x())?;
+                    Some(crate::wind::Rookpluim { oorsprong: pos, wind_van_deg: wp.dir_deg, kmh: wp.kmh, stoten: wp.stoten })
+                }
+            });
+        let basis_tegels = if self.luchtfoto { &mut self.luchtfoto_tegels } else { &mut self.tegels };
+        let mut map = Map::new(Some(basis_tegels), &mut self.kaart, nl);
         if self.buienradar {
             if let Some(r) = self.radar_tegels.as_mut() {
                 map = map.with_layer(r, 0.7);
             }
         }
-        let map = map
+        if self.seamap_tonen {
+            map = map.with_layer(&mut self.seamap_tegels, 0.9);
+        }
+        let mut map = map
             .with_plugin(Grenzen { laag: self.kaartlaag, nadruk: self.filter.regios.clone() })
-            .with_plugin(crate::wind::WindLaag { veld: if self.wind_tonen { self.wind_veld.clone() } else { None } })
+            .with_plugin(crate::lagen::LuchtkwaliteitLaag { veld: if self.lucht_tonen { self.lucht_veld.clone() } else { None } })
+            .with_plugin(crate::wind::WindLaag { veld: if self.wind_tonen { self.wind_veld.clone() } else { None } });
+        if self.steunpunten_tonen {
+            let mut posten: Vec<(String, Position)> = Vec::new();
+            let mut gezien = std::collections::HashSet::new();
+            for m in &self.meldingen {
+                for e in &m.eenheden {
+                    if let Some(po) = &e.post {
+                        if gezien.insert(po.plaats.clone()) {
+                            posten.push((po.plaats.clone(), lon_lat(po.lon, po.lat)));
+                        }
+                    }
+                }
+            }
+            map = map.with_plugin(crate::lagen::Steunpunten { posten });
+        }
+        if let Some(pl) = pluim {
+            map = map.with_plugin(pl);
+        }
+        let map = map
             .with_plugin(Posten { lijnen })
             .with_plugin(Masten { lijst: if self.masten_tonen { self.masten.clone() } else { Vec::new() } })
             .with_plugin(Helis { lijst: if self.helis_tonen { self.helis.clone() } else { Vec::new() } });
@@ -2505,6 +2612,12 @@ impl App {
                                     .on_hover_text("een dag terugkijken, met de filters van de lijst");
                             });
                             ui.horizontal(|ui| {
+                                ui.label(RichText::new("Achtergrond:").small());
+                                ui.selectable_value(&mut self.luchtfoto, false, RichText::new("kaart").small());
+                                ui.selectable_value(&mut self.luchtfoto, true, RichText::new("luchtfoto").small())
+                                    .on_hover_text("PDOK Luchtfoto HR (tot ~8 cm/px, handig op diepe zoom)");
+                            });
+                            ui.horizontal(|ui| {
                                 ui.label(RichText::new("Grenzen:").small());
                                 for (l, naam) in Laag::ALLE {
                                     ui.selectable_value(&mut self.kaartlaag, l, RichText::new(naam).small());
@@ -2541,6 +2654,12 @@ impl App {
                                 };
                                 ui.checkbox(&mut self.masten_tonen, RichText::new(mast_lbl).small())
                                     .on_hover_text("optionele opstelpunten uit /api/masten (C2000/P2000 staat niet in het Antenneregister)");
+                                ui.checkbox(&mut self.seamap_tonen, RichText::new("vaargeulen").small())
+                                    .on_hover_text("OpenSeaMap-overlay: boeien, vaargeulen, havens (handig bij te water / scheepsbrand)");
+                                ui.checkbox(&mut self.lucht_tonen, RichText::new("luchtkwaliteit").small())
+                                    .on_hover_text("Open-Meteo Air Quality: PM2.5, PM10, NO₂ en European AQI");
+                                ui.checkbox(&mut self.steunpunten_tonen, RichText::new("MMT/posten").small())
+                                    .on_hover_text("4 Lifeliner-bases (H) + unieke posten uit de meldingen");
                                 ui.checkbox(&mut self.legenda, RichText::new("legenda").small()).on_hover_text("wat de iconen betekenen");
                             });
                             if self.masten_tonen && self.masten_gehaald && self.masten.is_empty() {
@@ -3348,6 +3467,7 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "filter", &self.filter);
         eframe::set_value(storage, "kaartlaag", &self.kaartlaag);
+        eframe::set_value(storage, "luchtfoto", &self.luchtfoto);
         eframe::set_value(storage, "helis", &self.helis_tonen);
         eframe::set_value(storage, "tab", &self.tab);
         eframe::set_value(storage, "weergave", &self.weergave);
@@ -3363,6 +3483,9 @@ impl eframe::App for App {
         eframe::set_value(storage, "kaart_paneel_open", &self.kaart_paneel_open);
         eframe::set_value(storage, "buienradar", &self.buienradar);
         eframe::set_value(storage, "wind_tonen", &self.wind_tonen);
+        eframe::set_value(storage, "seamap_tonen", &self.seamap_tonen);
+        eframe::set_value(storage, "lucht_tonen", &self.lucht_tonen);
+        eframe::set_value(storage, "steunpunten_tonen", &self.steunpunten_tonen);
         eframe::set_value(storage, "wallboard_feeds", &self.wallboard_feeds);
         eframe::set_value(storage, "wallboard_ticker_sec", &self.wallboard_ticker_sec);
         eframe::set_value(storage, "streams", &self.streams);

@@ -151,6 +151,31 @@ impl TileSource for Brt {
     }
 }
 
+/// PDOK Luchtfoto (WMTS, Actueel_orthoHR, tot ~8 cm/px, CORS open, geen sleutel).
+pub struct Luchtfoto;
+
+impl TileSource for Luchtfoto {
+    fn tile_url(&self, t: TileId) -> String {
+        format!(
+            "https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0/Actueel_orthoHR/EPSG:3857/{}/{}/{}.jpeg",
+            t.zoom, t.x, t.y
+        )
+    }
+
+    fn attribution(&self) -> Attribution {
+        Attribution {
+            text: "Beeldmateriaal Nederland / PDOK (Luchtfoto HR)",
+            url: "https://www.pdok.nl/introductie/-/article/pdok-luchtfoto-rgb-open-",
+            logo_light: None,
+            logo_dark: None,
+        }
+    }
+
+    fn max_zoom(&self) -> u8 {
+        20
+    }
+}
+
 /// RainViewer neerslagradar als transparante overlay-laag. `host` + `pad` komen uit weather-maps.json.
 pub struct Radar {
     pub host: String,

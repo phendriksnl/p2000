@@ -263,6 +263,68 @@ impl Plugin for WindLaag {
     }
 }
 
+/// Rookpluim-/gaswolk-kegel bij een geselecteerde brand-/stank-/gevaarlijke-stofmelding:
+/// tekent twee zachte windafwaartse sectoren in de richting waar de wind **heen** waait (`dir_deg + 180°`).
+pub struct Rookpluim {
+    pub oorsprong: walkers::Position,
+    /// Richting waar de wind vandaan komt (graden, 0 = N, 90 = O, 180 = Z, 270 = W).
+    pub wind_van_deg: f32,
+    pub kmh: f32,
+    pub stoten: f32,
+}
+
+impl Plugin for Rookpluim {
+    fn run(self: Box<Self>, ui: &mut egui::Ui, response: &egui::Response, projector: &Projector, _memory: &MapMemory) {
+        let painter = ui.painter().with_clip_rect(response.rect);
+        let lat = self.oorsprong.y();
+        let lon = self.oorsprong.x();
+        let o = projector.project(self.oorsprong).to_pos2();
+        // Richting waar de wind HEEN waait (meteorologische "komt vandaan" + 180°)
+        let naar_deg = (self.wind_van_deg + 180.0) % 360.0;
+        let lat_f = 111_320.0_f64;
+        let lon_f = 111_320.0_f64 * lat.to_radians().cos().max(0.2);
+
+        let naar_punt = |afstand_m: f64, hoek_deg: f32| -> Pos2 {
+            let r = (hoek_deg as f64).to_radians();
+            let dlat = (afstand_m * r.cos()) / lat_f;
+            let dlon = (afstand_m * r.sin()) / lon_f;
+            projector.project(lon_lat(lon + dlon, lat + dlat)).to_pos2()
+        };
+
+        // Buitenste sector (2,5 km, ±20°) en kernsector (900 m, ±16°)
+        for (afstand, halve_hoek, fill, rand) in [
+            (2500.0, 20.0_f32, Color32::from_rgba_unmultiplied(120, 120, 130, 58), Color32::from_rgba_unmultiplied(90, 90, 100, 110)),
+            (900.0, 16.0_f32, Color32::from_rgba_unmultiplied(230, 95, 50, 72), Color32::from_rgba_unmultiplied(230, 95, 50, 150)),
+        ] {
+            let mut poly = Vec::with_capacity(14);
+            poly.push(o);
+            for i in 0..=10 {
+                let h = naar_deg - halve_hoek + (2.0 * halve_hoek) * (i as f32 / 10.0);
+                poly.push(naar_punt(afstand, h));
+            }
+            painter.add(egui::Shape::convex_polygon(poly, fill, Stroke::new(1.0, rand)));
+        }
+        let eind = naar_punt(2500.0, naar_deg);
+        painter.add(egui::Shape::dashed_line(&[o, eind], Stroke::new(1.5, Color32::from_rgba_unmultiplied(245, 160, 60, 200)), 6.0, 4.0));
+        let lbl = format!("pluim → {} ({:.0} km/u, stoten {:.0})", streek(naar_deg), self.kmh, self.stoten);
+        let g = painter.layout_no_wrap(lbl, egui::FontId::proportional(11.0), Color32::WHITE);
+        let lp = eind + egui::vec2(6.0, -7.0);
+        painter.rect_filled(egui::Rect::from_min_size(lp, g.size()).expand(3.0), 4.0, Color32::from_black_alpha(185));
+        painter.galley(lp, g, Color32::WHITE);
+    }
+}
+
+/// Bepaalt of een soort incident gebaat is bij een rookpluim-/gaswolk-kegel.
+pub fn heeft_pluim(soort: Option<&str>) -> bool {
+    matches!(
+        soort,
+        Some(
+            "brand" | "woningbrand" | "gebouwbrand" | "voertuigbrand" | "buitenbrand" | "scheepsbrand"
+                | "brandgerucht" | "gevaarlijke_stof" | "stank" | "co"
+        )
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
