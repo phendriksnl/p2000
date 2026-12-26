@@ -31,11 +31,18 @@ pub struct ApiDocs {
     bezig: Option<String>,
     /// Laatste uitgevoerde GET: (url, resultaat-tekst of fout).
     uitkomst: Option<(String, Result<String, String>)>,
+    /// Eigen pad voor de interactieve "Probeer zelf"-tester.
+    eigen_pad: String,
 }
 
 impl Default for ApiDocs {
     fn default() -> Self {
-        Self { sectie: Sectie::Start, bezig: None, uitkomst: None }
+        Self {
+            sectie: Sectie::Start,
+            bezig: None,
+            uitkomst: None,
+            eigen_pad: "/api/meldingen?limit=10&test=false".into(),
+        }
     }
 }
 
@@ -83,13 +90,14 @@ impl ApiDocs {
 
         // Wat de knoppen hieronder willen uitvoeren (na de closures toegepast)
         let mut draai: Option<String> = None;
+        let mut sluit_uitkomst = false;
 
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(920.0);
             ui.add_space(4.0);
             match self.sectie {
-                Sectie::Start => self.start(ui, basis, &mut draai),
-                Sectie::Rest => self.rest(ui, basis, &mut draai),
+                Sectie::Start => self.start(ui, basis, &mut draai, &mut sluit_uitkomst),
+                Sectie::Rest => self.rest(ui, basis, &mut draai, &mut sluit_uitkomst),
                 Sectie::Live => live(ui, &ws, basis),
                 Sectie::Query => query(ui, basis),
                 Sectie::Push => push(ui, basis),
@@ -97,6 +105,9 @@ impl ApiDocs {
             ui.add_space(24.0);
         });
 
+        if sluit_uitkomst {
+            self.uitkomst = None;
+        }
         if let Some(pad) = draai {
             self.voer_uit(basis, &pad, tx, &ctx);
         }
@@ -104,12 +115,13 @@ impl ApiDocs {
 
     // --- Secties ---
 
-    fn start(&self, ui: &mut egui::Ui, basis: &str, draai: &mut Option<String>) {
+    fn start(&self, ui: &mut egui::Ui, basis: &str, draai: &mut Option<String>, sluit: &mut bool) {
         kaart(ui, "Snel proberen", |ui| {
             ui.label("Alles is open te gebruiken. Druk op ▶ Voer uit om een antwoord live op te halen.");
             ui.add_space(4.0);
-            self.voorbeeld(ui, basis, "/api/meldingen?limit=5&test=false", draai);
-            ui.label(RichText::new(format!("Basis-URL: {basis}")).weak());
+            code(ui, basis);
+            ui.add_space(4.0);
+            self.voorbeeld(ui, basis, "/api/meldingen?limit=5&test=false", draai, sluit);
         });
 
         kaart(ui, "De melding", |ui| {
@@ -155,7 +167,44 @@ impl ApiDocs {
         });
     }
 
-    fn rest(&self, ui: &mut egui::Ui, basis: &str, draai: &mut Option<String>) {
+    fn rest(&mut self, ui: &mut egui::Ui, basis: &str, draai: &mut Option<String>, sluit: &mut bool) {
+        kaart(ui, "Probeer zelf", |ui| {
+            ui.label("Voer een eigen GET-pad in en test het direct vanuit de browser.");
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(basis).monospace().weak());
+                ui.add(egui::TextEdit::singleline(&mut self.eigen_pad).desired_width(360.0).hint_text("/api/meldingen?limit=10"));
+                let pad = if self.eigen_pad.starts_with('/') {
+                    self.eigen_pad.clone()
+                } else {
+                    format!("/{}", self.eigen_pad)
+                };
+                let url = format!("{basis}{pad}");
+                let bezig = self.bezig.as_deref() == Some(url.as_str());
+                if bezig {
+                    ui.spinner();
+                } else if ui.button(RichText::new("▶ Voer uit").color(crate::app::leesbaar(ui, Color32::from_rgb(120, 220, 140)))).clicked() {
+                    *draai = Some(pad.clone());
+                }
+                if ui.small_button("📋 URL").on_hover_text("URL kopiëren").clicked() {
+                    ui.ctx().copy_text(url.clone());
+                }
+                if ui.small_button("📋 curl").on_hover_text("curl-opdracht kopiëren").clicked() {
+                    ui.ctx().copy_text(format!("curl -s '{url}'"));
+                }
+            });
+            let pad = if self.eigen_pad.starts_with('/') {
+                self.eigen_pad.clone()
+            } else {
+                format!("/{}", self.eigen_pad)
+            };
+            let url = format!("{basis}{pad}");
+            if let Some((u, r)) = &self.uitkomst {
+                if *u == url {
+                    resultaat(ui, r, sluit);
+                }
+            }
+        });
+
         kaart(ui, "", |ui| {
             endpoint(ui, "GET", "/api/meldingen");
             ui.label("Meldingen, nieuwste eerst. Alle parameters zijn optioneel en te combineren.");
@@ -174,9 +223,8 @@ impl ApiDocs {
                     ("q", "builder", "filter uit de tab Builder (Exporteren → link kopiëren); komt bovenop de andere parameters"),
                 ],
             );
-            self.voorbeeld(ui, basis, "/api/meldingen?regio=2&test=false&limit=20", draai);
-            self.voorbeeld(ui, basis, "/api/meldingen?discipline=brandweer&prio=high&zoek=gebouwbrand", draai);
-            self.voorbeeld(ui, basis, "/api/rss?zoek=mmt+uithoorn+OR+amstelveen+OR+traumaheli+ouderkerk", draai);
+            self.voorbeeld(ui, basis, "/api/meldingen?regio=2&test=false&limit=20", draai, sluit);
+            self.voorbeeld(ui, basis, "/api/meldingen?discipline=brandweer&prio=high&zoek=gebouwbrand", draai, sluit);
         });
 
         kaart(ui, "Veiligheidsregio's (voor regio=)", |ui| {
@@ -195,20 +243,29 @@ impl ApiDocs {
 
         kaart(ui, "", |ui| {
             endpoint(ui, "GET", "/api/stats?uren=24");
-            ui.label("Tellingen over de laatste `uren` (1-744): totaal, per discipline, prioriteit, uur, regio en soort.");
-            self.voorbeeld(ui, basis, "/api/stats?uren=24", draai);
+            ui.label("Tellingen over de laatste `uren` (1-744): totaal, per discipline, prioriteit, uur, regio, soort en dag×uur-heatmap.");
+            self.voorbeeld(ui, basis, "/api/stats?uren=24", draai, sluit);
         });
 
         kaart(ui, "", |ui| {
             endpoint(ui, "GET", "/api/lopend?minuten=30");
             ui.label("Lopende incidenten (activiteit in de laatste `minuten`, 1-180), gegroepeerd; `groot` = opschaling.");
-            self.voorbeeld(ui, basis, "/api/lopend", draai);
+            self.voorbeeld(ui, basis, "/api/lopend", draai, sluit);
         });
 
-        kaart(ui, "", |ui| {
+        kaart(ui, "Kaartlagen & omgeving", |ui| {
             endpoint(ui, "GET", "/api/helikopters");
             ui.label("Helikopters boven NL (ADS-B, adsb.lol, ODbL), ~20 s ververst: traumaheli's, politie, kustwacht, …");
-            self.voorbeeld(ui, basis, "/api/helikopters", draai);
+            self.voorbeeld(ui, basis, "/api/helikopters", draai, sluit);
+            endpoint(ui, "GET", "/api/masten");
+            ui.label("Bekende C2000/P2000-zendmasten voor de kaartlaag.");
+            self.voorbeeld(ui, basis, "/api/masten", draai, sluit);
+            endpoint(ui, "GET", "/api/verkeer");
+            ui.label("Actuele verkeersmeldingen / wegwerkzaamheden (kaartlaag).");
+            self.voorbeeld(ui, basis, "/api/verkeer", draai, sluit);
+            endpoint(ui, "GET", "/api/waarschuwingen");
+            ui.label("Actuele weerwaarschuwingen voor Nederland.");
+            self.voorbeeld(ui, basis, "/api/waarschuwingen", draai, sluit);
         });
 
         kaart(ui, "", |ui| {
@@ -218,8 +275,9 @@ impl ApiDocs {
                  Items met een bekende plek hebben een kaartje met de straat ingekleurd. Itemtitel via titel=: volledig \
                  (standaard: soort/prio/plaats + tekst), tekst (alleen de meldingstekst) of kort (alleen soort/prio/plaats).",
             );
-            self.voorbeeld(ui, basis, "/api/rss?regio=2&discipline=brandweer", draai);
-            self.voorbeeld(ui, basis, "/api/rss?titel=tekst", draai);
+            self.voorbeeld(ui, basis, "/api/rss?regio=2&discipline=brandweer", draai, sluit);
+            self.voorbeeld(ui, basis, "/api/rss?zoek=mmt+uithoorn+OR+amstelveen+OR+traumaheli+ouderkerk", draai, sluit);
+            self.voorbeeld(ui, basis, "/api/rss?titel=tekst", draai, sluit);
         });
 
         kaart(ui, "", |ui| {
@@ -230,12 +288,12 @@ impl ApiDocs {
             );
             endpoint(ui, "GET", "/api/nodes");
             ui.label("Status van de ontvangers: verbonden decoder, aantal berichten, accuspanning, signaalsterkte.");
-            self.voorbeeld(ui, basis, "/api/nodes", draai);
+            self.voorbeeld(ui, basis, "/api/nodes", draai, sluit);
         });
     }
 
     /// Eén GET-voorbeeld: de URL met een "Voer uit"- en kopieerknop, en het resultaat eronder.
-    fn voorbeeld(&self, ui: &mut egui::Ui, basis: &str, pad: &str, draai: &mut Option<String>) {
+    fn voorbeeld(&self, ui: &mut egui::Ui, basis: &str, pad: &str, draai: &mut Option<String>, sluit: &mut bool) {
         let url = format!("{basis}{pad}");
         egui::Frame::new().fill(ui.visuals().extreme_bg_color).corner_radius(6.0).inner_margin(8).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -256,7 +314,7 @@ impl ApiDocs {
         });
         if let Some((u, r)) = &self.uitkomst {
             if *u == url {
-                resultaat(ui, r);
+                resultaat(ui, r, sluit);
             }
         }
         ui.add_space(6.0);
@@ -411,8 +469,8 @@ fn code(ui: &mut egui::Ui, tekst: &str) {
     });
 }
 
-/// Resultaat van een "Voer uit" (JSON netjes, ingekort), of een foutmelding.
-fn resultaat(ui: &mut egui::Ui, r: &Result<String, String>) {
+/// Resultaat van een "Voer uit" (JSON netjes, ingekort), met kopieer- en sluitknop, of een foutmelding.
+fn resultaat(ui: &mut egui::Ui, r: &Result<String, String>, sluit: &mut bool) {
     ui.add_space(4.0);
     match r {
         Ok(body) => {
@@ -425,13 +483,27 @@ fn resultaat(ui: &mut egui::Ui, r: &Result<String, String>) {
             let kort = if n > 6000 { format!("{kort}\n… (ingekort, {n} tekens)") } else { kort };
             egui::Frame::new().fill(ui.visuals().extreme_bg_color).corner_radius(4.0).inner_margin(8).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{n} tekens")).small().weak());
+                    if ui.small_button("📋 JSON").on_hover_text("volledige JSON kopiëren").clicked() {
+                        ui.ctx().copy_text(mooi.clone());
+                    }
+                    if ui.small_button("✖").on_hover_text("sluiten").clicked() {
+                        *sluit = true;
+                    }
+                });
                 egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(&kort).monospace().size(12.0)).wrap());
                 });
             });
         }
         Err(e) => {
-            ui.colored_label(ui.visuals().error_fg_color, format!("⚠ {e}"));
+            ui.horizontal(|ui| {
+                ui.colored_label(ui.visuals().error_fg_color, format!("⚠ {e}"));
+                if ui.small_button("✖").on_hover_text("sluiten").clicked() {
+                    *sluit = true;
+                }
+            });
         }
     }
 }

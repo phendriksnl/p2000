@@ -96,6 +96,14 @@ const VOORBEELDEN: &[(&str, &str)] = &[
         "Ontvangst (RSSI) per regio",
         r#"{"filter":{"regels":[{"veld":"tijd","op":"laatste_uren","waarde":24},{"veld":"rssi","op":"niet_leeg"}]},"groepeer":["regio"],"waarden":[{"functie":"aantal"},{"functie":"gemiddelde","veld":"rssi"},{"functie":"max","veld":"rssi"}]}"#,
     ),
+    (
+        "Meldingen per veiligheidsregio (7 d)",
+        r#"{"filter":{"regels":[{"veld":"tijd","op":"laatste_uren","waarde":168},{"veld":"test","op":"is","waarde":false},{"veld":"regio","op":"niet_leeg"}]},"groepeer":["regio"],"limit":25}"#,
+    ),
+    (
+        "Beschadigde meldingen (24 u)",
+        r#"{"filter":{"regels":[{"veld":"tijd","op":"laatste_uren","waarde":24},{"veld":"beschadigd","op":"is","waarde":true}]},"kolommen":["tijd","discipline","tekst","nodes"],"limit":100}"#,
+    ),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -114,6 +122,8 @@ pub struct Builder {
     pub opgeslagen: Vec<(String, Vraag)>,
     naam: String,
     weergave: Weergave,
+    /// Welke berekende waarde de staafgrafiek tekent (index in `waarden`).
+    grafiek_waarde: usize,
     /// Bij het openen meteen uitvoeren (gedeelde `#builder=`-link).
     pub direct: bool,
 }
@@ -129,6 +139,7 @@ impl Builder {
             opgeslagen,
             naam: String::new(),
             weergave: Weergave::Tabel,
+            grafiek_waarde: 0,
             direct: false,
         }
     }
@@ -225,26 +236,45 @@ impl Builder {
         ui.separator();
 
         egui::ScrollArea::vertical().id_salt("builder").auto_shrink(false).show(ui, |ui| {
-            egui::CollapsingHeader::new(RichText::new("Filter").strong()).default_open(true).show(ui, |ui| {
+            let p = crate::stijl::Palet::van(ui);
+            let kaart = |ui: &mut egui::Ui, titel: &str, open: bool, inhoud: &mut dyn FnMut(&mut egui::Ui)| {
+                egui::Frame::new()
+                    .fill(p.vlak)
+                    .stroke(egui::Stroke::new(1.0, p.rand))
+                    .corner_radius(10.0)
+                    .inner_margin(10)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::CollapsingHeader::new(RichText::new(titel).strong()).default_open(open).show(ui, inhoud);
+                    });
+                ui.add_space(6.0);
+            };
+            kaart(ui, "Filter", true, &mut |ui| {
                 groep_ui(ui, &mut self.filter, 0, &mut 0);
             });
             self.vraag.filter = self.filter.naar();
 
-            egui::CollapsingHeader::new(RichText::new("Resultaat").strong()).default_open(true).show(ui, |ui| {
+            kaart(ui, "Resultaat", true, &mut |ui| {
                 self.resultaat_instellingen(ui);
             });
 
             let sql = self.vraag.sql(&mut |w| letterlijk(&w));
-            egui::CollapsingHeader::new(RichText::new("Exporteren (API · CSV · RSS · SurrealQL)").strong()).default_open(false).show(ui, |ui| {
+            kaart(ui, "Exporteren (API · CSV · RSS · curl · SurrealQL)", false, &mut |ui| {
                 naar_query = self.export(ui, basis, &sql);
             });
 
-            ui.separator();
-            if let Err(e) = &sql {
-                ui.colored_label(ui.visuals().error_fg_color, format!("⚠ {e}"));
-            } else if uitvoeren && !self.bezig {
-                self.uitvoeren(basis, tx, ui.ctx());
+            match &sql {
+                Err(e) => {
+                    ui.colored_label(ui.visuals().error_fg_color, format!("⚠ {e}"));
+                }
+                Ok(_) => {
+                    ui.label(RichText::new("✓ Geldige query").small().color(p.groen));
+                    if uitvoeren && !self.bezig {
+                        self.uitvoeren(basis, tx, ui.ctx());
+                    }
+                }
             }
+            ui.add_space(4.0);
             self.uitkomst_ui(ui);
         });
         naar_query
@@ -411,6 +441,15 @@ impl Builder {
         );
         link(ui, "Meldingen-API", format!("{basis}/api/meldingen?q={q}"), "Alleen het filter, als volledige meldingen (zoals /api/meldingen).");
         link(ui, "Open in de app", format!("{basis}/#builder={q}"), "Deelbare link die deze Builder-query opent.");
+        let json_body = serde_json::to_string(&self.vraag).unwrap_or_default();
+        let curl = format!("curl -s -X POST '{basis}/api/builder' -H 'Content-Type: application/json' --data '{json_body}'");
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("curl").strong());
+            if ui.small_button("📋").on_hover_text("curl-opdracht kopiëren").clicked() {
+                ui.ctx().copy_text(curl.clone());
+            }
+            ui.label(RichText::new("POST /api/builder met de query als JSON-body").weak().small());
+        });
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(RichText::new("SurrealQL").strong());
@@ -455,19 +494,39 @@ impl Builder {
         };
         let verouderd = self.uitkomst_van.as_ref() != Some(&self.vraag);
         let groep = self.uitkomst_van.as_ref().is_some_and(Vraag::gegroepeerd);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{} rijen", rijen.len())).strong());
             if verouderd {
                 ui.label(RichText::new("(query gewijzigd: opnieuw uitvoeren)").weak().italics());
             }
+            if ui.small_button("📋 JSON").on_hover_text("resultaat als JSON kopiëren").clicked() {
+                if let Ok(s) = serde_json::to_string_pretty(rijen) {
+                    ui.ctx().copy_text(s);
+                }
+            }
             if groep {
                 ui.selectable_value(&mut self.weergave, Weergave::Tabel, "Tabel");
                 ui.selectable_value(&mut self.weergave, Weergave::Grafiek, "Grafiek");
+                if self.weergave == Weergave::Grafiek {
+                    if let Some(v) = &self.uitkomst_van {
+                        if v.waarden.len() > 1 {
+                            if self.grafiek_waarde >= v.waarden.len() {
+                                self.grafiek_waarde = 0;
+                            }
+                            let label = v.waarden[self.grafiek_waarde].alias();
+                            egui::ComboBox::from_id_salt("builder-grafiek-waarde").selected_text(label).show_ui(ui, |ui| {
+                                for (i, a) in v.waarden.iter().enumerate() {
+                                    ui.selectable_value(&mut self.grafiek_waarde, i, a.alias());
+                                }
+                            });
+                        }
+                    }
+                }
             }
         });
         if groep && self.weergave == Weergave::Grafiek {
             if let Some(v) = &self.uitkomst_van {
-                grafiek(ui, v, rijen);
+                grafiek(ui, v, rijen, self.grafiek_waarde);
             }
         } else {
             let volgorde = self.uitkomst_van.as_ref().map(Vraag::kolomnamen).unwrap_or_default();
@@ -476,9 +535,9 @@ impl Builder {
     }
 }
 
-/// Staafgrafiek: per groep (labels uit de groepvelden) de eerste waarde.
-fn grafiek(ui: &mut egui::Ui, v: &Vraag, rijen: &[Value]) {
-    let waarde = v.waarden.first().map_or("aantal".to_string(), Aggregaat::alias);
+/// Staafgrafiek: per groep (labels uit de groepvelden) de gekozen waarde (index `idx`).
+fn grafiek(ui: &mut egui::Ui, v: &Vraag, rijen: &[Value], idx: usize) {
+    let waarde = v.waarden.get(idx).or_else(|| v.waarden.first()).map_or("aantal".to_string(), Aggregaat::alias);
     let labels: Vec<String> = rijen
         .iter()
         .map(|r| v.groepeer.iter().map(|g| waarde_als_tekst(&r[g.as_str()])).collect::<Vec<_>>().join(" · "))
@@ -616,7 +675,27 @@ fn regel_ui(ui: &mut egui::Ui, r: &mut BRegel, id: usize) {
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                         for (code, naam) in p2000_model::incident::soorten() {
                             if ui.button(format!("{naam} ({code})")).clicked() {
-                                r.tekst = code.to_string();
+                                if matches!(r.op, Op::In | Op::NietIn) && !r.tekst.trim().is_empty() {
+                                    r.tekst = format!("{}, {code}", r.tekst.trim().trim_end_matches(','));
+                                } else {
+                                    r.tekst = code.to_string();
+                                }
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            }
+            if veld.naam == "regio" {
+                ui.menu_button("▾", |ui| {
+                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        for (nr, naam) in p2000_model::regio::alle() {
+                            if ui.button(format!("{nr} — {naam}")).clicked() {
+                                if matches!(r.op, Op::In | Op::NietIn) && !r.tekst.trim().is_empty() {
+                                    r.tekst = format!("{}, {nr}", r.tekst.trim().trim_end_matches(','));
+                                } else {
+                                    r.tekst = nr.to_string();
+                                }
                                 ui.close();
                             }
                         }

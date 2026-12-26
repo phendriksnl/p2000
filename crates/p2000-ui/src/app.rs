@@ -2909,13 +2909,20 @@ impl App {
 
     fn statistiek(&mut self, ui: &mut egui::Ui) {
         let nu = ui.input(|i| i.time);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Periode:");
             for (u, naam) in [(24, "24 uur"), (24 * 7, "7 dagen"), (24 * 30, "30 dagen")] {
                 if ui.selectable_label(self.stats_uren == u, naam).clicked() {
                     self.stats_uren = u;
                     self.stats_gehaald = f64::NEG_INFINITY;
                 }
+            }
+            if ui.small_button("↻ Ververs").clicked() {
+                self.stats_gehaald = f64::NEG_INFINITY;
+            }
+            if self.stats_gehaald.is_finite() {
+                let oud = (nu - self.stats_gehaald).max(0.0) as u64;
+                ui.label(RichText::new(format!("bijgewerkt {oud} s geleden")).small().weak());
             }
         });
         if nu - self.stats_gehaald > 60.0 {
@@ -2928,123 +2935,201 @@ impl App {
         // In een verticale scroll zodat de grafiek onderaan ook op een smal (telefoon)scherm bereikbaar blijft.
         let mut kies_regio = None;
         let mut kies_incident = None;
+        let mut kies_disc = None;
+        let p = crate::stijl::Palet::van(ui);
+        let pct = |a: u64, tot: u64| if tot > 0 { a as f32 * 100.0 / tot as f32 } else { 0.0 };
+        let stats_kaart = |ui: &mut egui::Ui, titel: &str, tip: Option<&str>, inhoud: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.add_space(8.0);
+            egui::Frame::new()
+                .fill(p.vlak)
+                .stroke(Stroke::new(1.0, p.rand))
+                .corner_radius(10.0)
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let r = ui.label(RichText::new(titel).strong().size(15.0));
+                    if let Some(t) = tip {
+                        r.on_hover_text(t);
+                    }
+                    ui.add_space(4.0);
+                    inhoud(ui);
+                });
+        };
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let p = crate::stijl::Palet::van(ui);
             let a1 = s.per_prio.iter().find(|t| t.sleutel == "high").map_or(0, |t| t.aantal);
+            let a1_pct = pct(a1, s.totaal);
             let per_uur = if s.uren > 0 { s.totaal as f32 / s.uren as f32 } else { 0.0 };
+            let per_dag = per_uur * 24.0;
+            let piek_uur = s.per_uur.iter().max_by_key(|t| t.aantal);
             let online = self.nodes.values().filter(|n| n.serial_connected && leeftijd_s(&n.updated_at).is_some_and(|s| s < NODE_TIMEOUT_S)).count();
             ui.horizontal_wrapped(|ui| {
-                crate::stijl::kpi_kaart(ui, "Meldingen", &s.totaal.to_string(), p.tekst, Some(&format!("{} uur", s.uren)));
-                crate::stijl::kpi_kaart(ui, "A1 / P1", &a1.to_string(), prio_kleur(Prio::High), Some("hoge spoed"));
-                crate::stijl::kpi_kaart(ui, "Gemiddeld", &format!("{per_uur:.1}"), p.accent, Some("per uur"));
+                crate::stijl::kpi_kaart(ui, "Meldingen", &s.totaal.to_string(), p.tekst, Some(&format!("~{per_dag:.0} / dag ({} u)", s.uren)));
+                crate::stijl::kpi_kaart(ui, "A1 / P1", &a1.to_string(), prio_kleur(Prio::High), Some(&format!("{a1_pct:.1}% van totaal")));
+                crate::stijl::kpi_kaart(ui, "Gemiddeld", &format!("{per_uur:.1}"), p.accent, Some("meldingen / uur"));
+                if let Some(pk) = piek_uur {
+                    let lbl = pk.sleutel.replace('T', " ") + "h";
+                    crate::stijl::kpi_kaart(ui, "Piek-uur", &pk.aantal.to_string(), amber(ui), Some(&format!("{lbl} UTC")));
+                }
                 crate::stijl::kpi_kaart(ui, "Ontvangers", &format!("{online}/{}", self.nodes.len()), p.groen, Some("online"));
             });
-            ui.add_space(10.0);
-            let max = s.per_discipline.iter().map(|t| t.aantal).max().unwrap_or(1).max(1);
-            egui::Grid::new("per_discipline").num_columns(3).show(ui, |ui| {
-                for t in &s.per_discipline {
-                    ui.label(RichText::new(&t.sleutel).color(leesbaar(ui, discipline_kleur(&t.sleutel))));
-                    ui.add(
-                        egui::ProgressBar::new(t.aantal as f32 / max as f32)
-                            .fill(discipline_kleur(&t.sleutel))
-                            .desired_width(240.0),
-                    );
-                    ui.label(t.aantal.to_string());
-                    ui.end_row();
-                }
-            });
-            if !s.per_regio.is_empty() {
-                ui.add_space(10.0);
-                ui.label(RichText::new("Per veiligheidsregio").strong())
-                    .on_hover_text("zonder testoproepen en meldingen zonder herkenbare regio; klik om te filteren");
-                let max = s.per_regio.iter().map(|t| t.aantal).max().unwrap_or(1).max(1);
-                egui::Grid::new("per_regio").num_columns(3).show(ui, |ui| {
-                    for t in &s.per_regio {
-                        let Ok(n) = t.sleutel.parse::<u8>() else { continue };
-                        if ui.link(regio::naam(n)).clicked() {
-                            kies_regio = Some(n);
+
+            stats_kaart(ui, "Per discipline", Some("klik om op deze discipline te filteren"), &mut |ui| {
+                let max = s.per_discipline.iter().map(|t| t.aantal).max().unwrap_or(1).max(1);
+                let tot = s.per_discipline.iter().map(|t| t.aantal).sum::<u64>();
+                egui::Grid::new("per_discipline").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {
+                    for t in &s.per_discipline {
+                        if ui.link(RichText::new(&t.sleutel).color(leesbaar(ui, discipline_kleur(&t.sleutel)))).clicked() {
+                            kies_disc = Some(t.sleutel.clone());
                         }
-                        ui.add(egui::ProgressBar::new(t.aantal as f32 / max as f32).desired_width(240.0));
+                        ui.add(
+                            egui::ProgressBar::new(t.aantal as f32 / max as f32)
+                                .fill(discipline_kleur(&t.sleutel))
+                                .desired_width(220.0),
+                        );
                         ui.label(t.aantal.to_string());
+                        ui.label(RichText::new(format!("{:.1}%", pct(t.aantal, tot))).small().weak());
                         ui.end_row();
                     }
                 });
+            });
+
+            if !s.per_prio.is_empty() {
+                stats_kaart(ui, "Per prioriteit", None, &mut |ui| {
+                    let max = s.per_prio.iter().map(|t| t.aantal).max().unwrap_or(1).max(1);
+                    let tot = s.per_prio.iter().map(|t| t.aantal).sum::<u64>();
+                    egui::Grid::new("per_prio").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {
+                        for t in &s.per_prio {
+                            let (naam, kleur) = match t.sleutel.as_str() {
+                                "high" => ("A0 / A1 / P1 (hoog)", prio_kleur(Prio::High)),
+                                "medium" => ("A2 / P2 (midden)", prio_kleur(Prio::Medium)),
+                                "low" => ("B / P3 (laag)", prio_kleur(Prio::Low)),
+                                _ => ("onbekend", Color32::from_gray(140)),
+                            };
+                            ui.label(RichText::new(naam).color(leesbaar(ui, kleur)));
+                            ui.add(egui::ProgressBar::new(t.aantal as f32 / max as f32).fill(kleur).desired_width(220.0));
+                            ui.label(t.aantal.to_string());
+                            ui.label(RichText::new(format!("{:.1}%", pct(t.aantal, tot))).small().weak());
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+
+            if !s.per_regio.is_empty() {
+                stats_kaart(
+                    ui,
+                    "Per veiligheidsregio",
+                    Some("zonder testoproepen en meldingen zonder herkenbare regio; klik om te filteren"),
+                    &mut |ui| {
+                        let max = s.per_regio.iter().map(|t| t.aantal).max().unwrap_or(1).max(1);
+                        let tot = s.per_regio.iter().map(|t| t.aantal).sum::<u64>();
+                        egui::Grid::new("per_regio").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {
+                            for t in &s.per_regio {
+                                let Ok(n) = t.sleutel.parse::<u8>() else { continue };
+                                if ui.link(regio::naam(n)).clicked() {
+                                    kies_regio = Some(n);
+                                }
+                                ui.add(egui::ProgressBar::new(t.aantal as f32 / max as f32).desired_width(220.0));
+                                ui.label(t.aantal.to_string());
+                                ui.label(RichText::new(format!("{:.1}%", pct(t.aantal, tot))).small().weak());
+                                ui.end_row();
+                            }
+                        });
+                    },
+                );
             }
             if !s.per_incident.is_empty() {
-                ui.add_space(10.0);
-                ui.label(RichText::new("Per soort incident").strong()).on_hover_text("zonder testoproepen; klik om te filteren");
-                let max = s.per_incident.iter().map(|t| t.aantal).max().unwrap_or(1).max(1);
-                egui::Grid::new("per_incident").num_columns(3).show(ui, |ui| {
-                    for t in &s.per_incident {
-                        if ui.link(p2000_model::incident::soort_naam(&t.sleutel)).clicked() {
-                            kies_incident = Some(t.sleutel.clone());
-                        }
-                        ui.add(egui::ProgressBar::new(t.aantal as f32 / max as f32).desired_width(240.0).fill(Color32::from_rgb(200, 150, 70)));
-                        ui.label(t.aantal.to_string());
-                        ui.end_row();
-                    }
-                });
+                stats_kaart(
+                    ui,
+                    "Per soort incident",
+                    Some("zonder testoproepen; klik om te filteren"),
+                    &mut |ui| {
+                        let max = s.per_incident.iter().map(|t| t.aantal).max().unwrap_or(1).max(1);
+                        let tot = s.per_incident.iter().map(|t| t.aantal).sum::<u64>();
+                        egui::Grid::new("per_incident").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {
+                            for t in &s.per_incident {
+                                if ui.link(p2000_model::incident::soort_naam(&t.sleutel)).clicked() {
+                                    kies_incident = Some(t.sleutel.clone());
+                                }
+                                ui.add(
+                                    egui::ProgressBar::new(t.aantal as f32 / max as f32)
+                                        .desired_width(220.0)
+                                        .fill(Color32::from_rgb(200, 150, 70)),
+                                );
+                                ui.label(t.aantal.to_string());
+                                ui.label(RichText::new(format!("{:.1}%", pct(t.aantal, tot))).small().weak());
+                                ui.end_row();
+                            }
+                        });
+                    },
+                );
             }
-            ui.add_space(10.0);
-            ui.label(RichText::new("Per uur (UTC)").strong());
-            let bars: Vec<egui_plot::Bar> = s
-                .per_uur
-                .iter()
-                .enumerate()
-                .map(|(i, t)| egui_plot::Bar::new(i as f64, t.aantal as f64).name(&t.sleutel).width(0.8))
-                .collect();
-            let labels: Vec<String> = s.per_uur.iter().map(|t| t.sleutel.replace('T', " ") + "h").collect();
-            egui_plot::Plot::new("per_uur")
-                .height(260.0)
-                .allow_scroll(false)
-                .allow_zoom(false)
-                .allow_drag(false)
-                .auto_bounds(egui::Vec2b::TRUE) // elke keer opnieuw passend (anders onthoudt de plot grenzen van een andere periode → rare as)
-                .include_y(0.0)
-                .x_axis_formatter(move |m, _| labels.get(m.value as usize).cloned().unwrap_or_default())
-                .show(ui, |p| p.bar_chart(egui_plot::BarChart::new("meldingen", bars).color(Color32::from_rgb(90, 140, 230))));
+            let uur_titel = match piek_uur {
+                Some(pk) => format!("Per uur (UTC) — piek: {} ({})", pk.sleutel.replace('T', " ") + "h", pk.aantal),
+                None => "Per uur (UTC)".into(),
+            };
+            stats_kaart(ui, &uur_titel, None, &mut |ui| {
+                let bars: Vec<egui_plot::Bar> = s
+                    .per_uur
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| egui_plot::Bar::new(i as f64, t.aantal as f64).name(&t.sleutel).width(0.8))
+                    .collect();
+                let labels: Vec<String> = s.per_uur.iter().map(|t| t.sleutel.replace('T', " ") + "h").collect();
+                egui_plot::Plot::new("per_uur")
+                    .height(260.0)
+                    .allow_scroll(false)
+                    .allow_zoom(false)
+                    .allow_drag(false)
+                    .auto_bounds(egui::Vec2b::TRUE)
+                    .include_y(0.0)
+                    .x_axis_formatter(move |m, _| labels.get(m.value as usize).cloned().unwrap_or_default())
+                    .show(ui, |p| p.bar_chart(egui_plot::BarChart::new("meldingen", bars).color(Color32::from_rgb(90, 140, 230))));
+            });
 
             // Heatmap dag × uur: wanneer is het druk (UTC).
             if s.per_dag_uur.len() == 168 && s.per_dag_uur.iter().any(|&x| x > 0) {
-                ui.add_space(12.0);
-                ui.label(RichText::new("Druk per dag × uur (UTC)").strong());
-                let max = (*s.per_dag_uur.iter().max().unwrap_or(&1)).max(1) as f32;
                 let dagen = ["ma", "di", "wo", "do", "vr", "za", "zo"];
-                let (cel, gap, labelw, headerh) = (13.0_f32, 2.0_f32, 26.0_f32, 14.0_f32);
-                let w = labelw + 24.0 * (cel + gap);
-                let h = headerh + 7.0 * (cel + gap);
-                let (resp, painter) = ui.allocate_painter(egui::vec2(w, h), egui::Sense::hover());
-                let o = resp.rect.min;
-                let zwak = ui.visuals().weak_text_color();
-                let tk = ui.visuals().text_color();
-                for u in (0..24).step_by(3) {
-                    let x = o.x + labelw + u as f32 * (cel + gap);
-                    painter.text(egui::pos2(x, o.y), egui::Align2::LEFT_TOP, format!("{u}"), egui::FontId::proportional(9.0), zwak);
-                }
-                for (di, naam) in dagen.iter().enumerate() {
-                    let y = o.y + headerh + di as f32 * (cel + gap);
-                    painter.text(egui::pos2(o.x, y + 1.0), egui::Align2::LEFT_TOP, *naam, egui::FontId::proportional(9.0), tk);
-                    for u in 0..24usize {
-                        let v = s.per_dag_uur[di * 24 + u];
-                        let t = (v as f32 / max).clamp(0.0, 1.0).powf(0.6);
-                        let kleur = if ui.visuals().dark_mode {
-                            Color32::from_rgb((25.0 + t * 65.0) as u8, (35.0 + t * 110.0) as u8, (45.0 + t * 195.0) as u8)
-                        } else {
-                            Color32::from_rgb((230.0 - t * 200.0) as u8, (236.0 - t * 146.0) as u8, (245.0 - t * 45.0) as u8)
-                        };
+                let (piek_idx, piek_v) = s.per_dag_uur.iter().enumerate().max_by_key(|(_, v)| *v).map(|(i, v)| (i, *v)).unwrap_or((0, 0));
+                let hm_titel = format!("Druk per dag × uur (UTC) — piek: {} {:02}:00 ({piek_v})", dagen[piek_idx / 24], piek_idx % 24);
+                stats_kaart(ui, &hm_titel, None, &mut |ui| {
+                    let max = piek_v.max(1) as f32;
+                    let (cel, gap, labelw, headerh) = (13.0_f32, 2.0_f32, 26.0_f32, 14.0_f32);
+                    let w = labelw + 24.0 * (cel + gap);
+                    let h = headerh + 7.0 * (cel + gap);
+                    let (resp, painter) = ui.allocate_painter(egui::vec2(w, h), egui::Sense::hover());
+                    let o = resp.rect.min;
+                    let zwak = ui.visuals().weak_text_color();
+                    let tk = ui.visuals().text_color();
+                    for u in (0..24).step_by(3) {
                         let x = o.x + labelw + u as f32 * (cel + gap);
-                        let r = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(cel, cel));
-                        painter.rect_filled(r, 2.0, kleur);
+                        painter.text(egui::pos2(x, o.y), egui::Align2::LEFT_TOP, format!("{u}"), egui::FontId::proportional(9.0), zwak);
                     }
-                }
-                if let Some(p) = resp.hover_pos() {
-                    let u = ((p.x - o.x - labelw) / (cel + gap)).floor() as i32;
-                    let di = ((p.y - o.y - headerh) / (cel + gap)).floor() as i32;
-                    if (0..24).contains(&u) && (0..7).contains(&di) {
-                        let v = s.per_dag_uur[di as usize * 24 + u as usize];
-                        resp.on_hover_text(format!("{} {:02}:00 (UTC) — {v} melding(en)", dagen[di as usize], u));
+                    for (di, naam) in dagen.iter().enumerate() {
+                        let y = o.y + headerh + di as f32 * (cel + gap);
+                        painter.text(egui::pos2(o.x, y + 1.0), egui::Align2::LEFT_TOP, *naam, egui::FontId::proportional(9.0), tk);
+                        for u in 0..24usize {
+                            let v = s.per_dag_uur[di * 24 + u];
+                            let t = (v as f32 / max).clamp(0.0, 1.0).powf(0.6);
+                            let kleur = if ui.visuals().dark_mode {
+                                Color32::from_rgb((25.0 + t * 65.0) as u8, (35.0 + t * 110.0) as u8, (45.0 + t * 195.0) as u8)
+                            } else {
+                                Color32::from_rgb((230.0 - t * 200.0) as u8, (236.0 - t * 146.0) as u8, (245.0 - t * 45.0) as u8)
+                            };
+                            let x = o.x + labelw + u as f32 * (cel + gap);
+                            let r = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(cel, cel));
+                            painter.rect_filled(r, 2.0, kleur);
+                        }
                     }
-                }
+                    if let Some(p) = resp.hover_pos() {
+                        let u = ((p.x - o.x - labelw) / (cel + gap)).floor() as i32;
+                        let di = ((p.y - o.y - headerh) / (cel + gap)).floor() as i32;
+                        if (0..24).contains(&u) && (0..7).contains(&di) {
+                            let v = s.per_dag_uur[di as usize * 24 + u as usize];
+                            resp.on_hover_text(format!("{} {:02}:00 (UTC) — {v} melding(en)", dagen[di as usize], u));
+                        }
+                    }
+                });
             }
         });
         if let Some(n) = kies_regio {
@@ -3054,6 +3139,11 @@ impl App {
         }
         if let Some(k) = kies_incident {
             self.filter.incidenten = vec![k];
+            self.filter_gewijzigd = Some(nu);
+            self.tab = Tab::Live;
+        }
+        if let Some(d) = kies_disc {
+            self.filter.disciplines = vec![d];
             self.filter_gewijzigd = Some(nu);
             self.tab = Tab::Live;
         }
