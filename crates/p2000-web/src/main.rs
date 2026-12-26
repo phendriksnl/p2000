@@ -188,6 +188,22 @@ async fn api_masten(st: web::Data<State>) -> impl Responder {
     web::Json(st.masten.as_ref().clone())
 }
 
+#[get("/kazernes")]
+async fn api_kazernes() -> HttpResponse {
+    HttpResponse::Ok()
+        .content_type("application/json; charset=utf-8")
+        .insert_header(("Cache-Control", "public, max-age=86400"))
+        .body(include_str!("kazernes.json"))
+}
+
+#[get("/ziekenhuizen")]
+async fn api_ziekenhuizen() -> HttpResponse {
+    HttpResponse::Ok()
+        .content_type("application/json; charset=utf-8")
+        .insert_header(("Cache-Control", "public, max-age=86400"))
+        .body(include_str!("ziekenhuizen.json"))
+}
+
 #[get("/verkeer")]
 async fn api_verkeer(st: web::Data<State>) -> impl Responder {
     web::Json(extern_data::verkeer(&st.extern_cache).await)
@@ -911,7 +927,7 @@ async fn main() -> Result<()> {
             .app_data(state.clone())
             .wrap(middleware::Compress::default())
             // Publieke, alleen-lezen data: ook bruikbaar vanuit webpagina's op andere domeinen
-            .service(web::scope("/api").wrap(middleware::DefaultHeaders::new().add(("Access-Control-Allow-Origin", "*"))).service(api_meldingen).service(api_bundel).service(api_melding).service(api_lopend).service(api_rss).service(api_helikopters).service(api_nodes).service(api_masten).service(api_verkeer).service(api_waarschuwingen).service(api_stats).service(api_live).service(api_sse).service(api_query).service(api_tabel).service(api_push_sleutel).service(api_push_aanmelden).service(api_push_afmelden).service(api_fcm_aanmelden).service(api_fcm_afmelden).service(api_fcm_test).service(api_feed).service(api_img).service(api_builder_get).service(api_builder_post))
+            .service(web::scope("/api").wrap(middleware::DefaultHeaders::new().add(("Access-Control-Allow-Origin", "*"))).service(api_meldingen).service(api_bundel).service(api_melding).service(api_lopend).service(api_rss).service(api_helikopters).service(api_nodes).service(api_masten).service(api_kazernes).service(api_ziekenhuizen).service(api_verkeer).service(api_waarschuwingen).service(api_stats).service(api_live).service(api_sse).service(api_query).service(api_tabel).service(api_push_sleutel).service(api_push_aanmelden).service(api_push_afmelden).service(api_fcm_aanmelden).service(api_fcm_afmelden).service(api_fcm_test).service(api_feed).service(api_img).service(api_builder_get).service(api_builder_post))
             // Deelbare pagina's met OpenGraph-preview (vóór de statische bestanden)
             .service(deel_melding_kaart)
             .service(deel_incident_kaart)

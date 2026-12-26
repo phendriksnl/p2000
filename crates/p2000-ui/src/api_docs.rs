@@ -260,6 +260,10 @@ impl ApiDocs {
             endpoint(ui, "GET", "/api/masten");
             ui.label("Bekende C2000/P2000-zendmasten voor de kaartlaag.");
             self.voorbeeld(ui, basis, "/api/masten", draai, sluit);
+            endpoint(ui, "GET", "/api/kazernes  ·  /api/ziekenhuizen");
+            ui.label("Exacte brandweerkazernes (1.010) en ziekenhuizen (163, waarvan 75 met SEH) uit OpenStreetMap (ODbL).");
+            self.voorbeeld(ui, basis, "/api/kazernes", draai, sluit);
+            self.voorbeeld(ui, basis, "/api/ziekenhuizen", draai, sluit);
             endpoint(ui, "GET", "/api/verkeer");
             ui.label("Actuele verkeersmeldingen / wegwerkzaamheden (kaartlaag).");
             self.voorbeeld(ui, basis, "/api/verkeer", draai, sluit);
