@@ -196,6 +196,10 @@ pub enum Inbox {
     Radar(Result<RadarInfo, String>),
     /// Optionele opstelpunten/masten (`/api/masten`).
     Masten(Result<Vec<Mast>, String>),
+    /// Exacte brandweerkazernes (`/api/kazernes`, OpenStreetMap).
+    Kazernes(Result<Vec<(f64, f64, String)>, String>),
+    /// Ziekenhuizen en SEH (`/api/ziekenhuizen`, OpenStreetMap).
+    Ziekenhuizen(Result<Vec<(f64, f64, String, bool)>, String>),
     /// Open-Meteo wind- en neerslagrooster over Nederland (Windy-stijl vectorlaag).
     Wind(Result<crate::wind::WindVeld, String>),
     /// Open-Meteo luchtkwaliteit (PM2.5, PM10, NO₂, European AQI).
@@ -405,6 +409,14 @@ pub struct App {
     masten: Vec<Mast>,
     masten_tonen: bool,
     masten_gehaald: bool,
+    /// Exacte brandweerkazernes (`/api/kazernes`, OpenStreetMap).
+    kazernes: Vec<(f64, f64, String)>,
+    kazernes_tonen: bool,
+    kazernes_gehaald: bool,
+    /// Ziekenhuizen en SEH (`/api/ziekenhuizen`, OpenStreetMap).
+    ziekenhuizen: Vec<(f64, f64, String, bool)>,
+    ziekenhuizen_tonen: bool,
+    ziekenhuizen_gehaald: bool,
     /// Pushfilter (Android): welke meldingen een notificatie geven.
     push: PushInstelling,
     /// Instellingenvenster voor de push openklappen.
@@ -623,6 +635,12 @@ impl App {
             masten: Vec::new(),
             masten_tonen: cc.storage.and_then(|st| eframe::get_value(st, "masten_tonen")).unwrap_or(false),
             masten_gehaald: false,
+            kazernes: Vec::new(),
+            kazernes_tonen: cc.storage.and_then(|st| eframe::get_value(st, "kazernes_tonen")).unwrap_or(false),
+            kazernes_gehaald: false,
+            ziekenhuizen: Vec::new(),
+            ziekenhuizen_tonen: cc.storage.and_then(|st| eframe::get_value(st, "ziekenhuizen_tonen")).unwrap_or(false),
+            ziekenhuizen_gehaald: false,
             push: cc.storage.and_then(|st| eframe::get_value(st, "push")).unwrap_or_default(),
             push_venster: false,
             push_capcodes_in: String::new(),
@@ -801,6 +819,10 @@ impl App {
                 Inbox::Helis(Err(_)) => {}
                 Inbox::Masten(Ok(v)) => self.masten = v,
                 Inbox::Masten(Err(_)) => {}
+                Inbox::Kazernes(Ok(v)) => self.kazernes = v,
+                Inbox::Kazernes(Err(_)) => {}
+                Inbox::Ziekenhuizen(Ok(v)) => self.ziekenhuizen = v,
+                Inbox::Ziekenhuizen(Err(_)) => {}
                 Inbox::Wind(Ok(v)) => self.wind_veld = Some(v),
                 Inbox::Wind(Err(_)) => {}
                 Inbox::Lucht(Ok(v)) => self.lucht_veld = Some(v),
@@ -1258,6 +1280,86 @@ struct Helis {
 /// Optionele opstelpunten/masten (`/api/masten`): driehoekje met mastlijn en label bij inzoomen/hover.
 struct Masten {
     lijst: Vec<Mast>,
+}
+
+/// Brandweerkazernes uit OpenStreetMap (`/api/kazernes`): rode stip/badge, label bij inzoomen of hover.
+struct KazernesLaag {
+    lijst: Vec<(f64, f64, String)>,
+}
+
+impl Plugin for KazernesLaag {
+    fn run(self: Box<Self>, ui: &mut egui::Ui, response: &egui::Response, projector: &Projector, memory: &MapMemory) {
+        if self.lijst.is_empty() {
+            return;
+        }
+        let painter = ui.painter().with_clip_rect(response.rect);
+        let muis = response.hover_pos();
+        let zoom = memory.zoom();
+        let toon_labels = zoom >= 12.5;
+        let stip_modus = zoom < 10.0;
+        let rood = Color32::from_rgb(220, 58, 62);
+        for (lat, lon, naam) in &self.lijst {
+            let p = projector.project(lon_lat(*lon, *lat)).to_pos2();
+            if !response.rect.expand(24.0).contains(p) {
+                continue;
+            }
+            let hover = if stip_modus {
+                painter.circle(p, 2.8, rood, Stroke::new(0.6, Color32::from_black_alpha(180)));
+                muis.is_some_and(|mu| mu.distance(p) < 6.0)
+            } else {
+                let r = if zoom >= 12.0 { 6.5 } else { 5.0 };
+                let sq = egui::Rect::from_center_size(p, egui::vec2(r * 2.0, r * 2.0));
+                painter.rect(sq, 2.5, rood, Stroke::new(1.2, Color32::WHITE), egui::StrokeKind::Outside);
+                muis.is_some_and(|mu| mu.distance(p) < r + 4.0)
+            };
+            if toon_labels || hover {
+                let pos = p + egui::vec2(if stip_modus { 6.0 } else { 9.0 }, -7.0);
+                let g = painter.layout_no_wrap(naam.clone(), egui::FontId::proportional(11.0), Color32::WHITE);
+                painter.rect_filled(egui::Rect::from_min_size(pos, g.size()).expand(2.0), 3.0, Color32::from_black_alpha(185));
+                painter.galley(pos, g, Color32::WHITE);
+            }
+        }
+    }
+}
+
+/// Ziekenhuizen en SEH uit OpenStreetMap (`/api/ziekenhuizen`): kruisje met H; SEH opvallender.
+struct ZiekenhuizenLaag {
+    lijst: Vec<(f64, f64, String, bool)>,
+}
+
+impl Plugin for ZiekenhuizenLaag {
+    fn run(self: Box<Self>, ui: &mut egui::Ui, response: &egui::Response, projector: &Projector, memory: &MapMemory) {
+        if self.lijst.is_empty() {
+            return;
+        }
+        let painter = ui.painter().with_clip_rect(response.rect);
+        let muis = response.hover_pos();
+        let zoom = memory.zoom();
+        let toon_labels = zoom >= 11.5;
+        let blauw = Color32::from_rgb(38, 118, 220);
+        let seh_rood = Color32::from_rgb(220, 58, 62);
+        for (lat, lon, naam, seh) in &self.lijst {
+            let p = projector.project(lon_lat(*lon, *lat)).to_pos2();
+            if !response.rect.expand(24.0).contains(p) {
+                continue;
+            }
+            let r = if *seh { if zoom >= 11.0 { 9.0 } else { 6.5 } } else { if zoom >= 11.0 { 6.5 } else { 4.5 } };
+            let fill = if *seh { seh_rood } else { blauw };
+            painter.circle(p, r, fill, Stroke::new(1.3, Color32::WHITE));
+            if r >= 6.0 {
+                let g = painter.layout_no_wrap("H".into(), egui::FontId::proportional(r * 1.25), Color32::WHITE);
+                painter.galley(p - g.size() / 2.0, g, Color32::WHITE);
+            }
+            let hover = muis.is_some_and(|mu| mu.distance(p) < r + 4.0);
+            if toon_labels || hover {
+                let lbl = if *seh { format!("{naam} (SEH)") } else { naam.clone() };
+                let pos = p + egui::vec2(r + 4.0, -7.0);
+                let g = painter.layout_no_wrap(lbl, egui::FontId::proportional(11.0), Color32::WHITE);
+                painter.rect_filled(egui::Rect::from_min_size(pos, g.size()).expand(2.0), 3.0, Color32::from_black_alpha(185));
+                painter.galley(pos, g, Color32::WHITE);
+            }
+        }
+    }
 }
 
 impl Plugin for Masten {
@@ -2605,10 +2707,18 @@ impl App {
             self.waarschuwingen_gehaald = ui.input(|i| i.time);
             self.haal(ui.ctx(), "/api/waarschuwingen", Inbox::Waarschuwingen);
         }
-        // Optionele mastenlaag pas ophalen als de gebruiker hem aanzet.
+        // Optionele masten-, kazernes- en ziekenhuizenlagen pas ophalen als de gebruiker ze aanzet.
         if self.masten_tonen && !self.masten_gehaald {
             self.masten_gehaald = true;
             self.haal(ui.ctx(), "/api/masten", Inbox::Masten);
+        }
+        if self.kazernes_tonen && !self.kazernes_gehaald {
+            self.kazernes_gehaald = true;
+            self.haal(ui.ctx(), "/api/kazernes", Inbox::Kazernes);
+        }
+        if self.ziekenhuizen_tonen && !self.ziekenhuizen_gehaald {
+            self.ziekenhuizen_gehaald = true;
+            self.haal(ui.ctx(), "/api/ziekenhuizen", Inbox::Ziekenhuizen);
         }
         let mut klik = None;
         let nl = lon_lat(5.29, 52.13);
@@ -2663,6 +2773,8 @@ impl App {
         let map = map
             .with_plugin(Posten { lijnen })
             .with_plugin(Masten { lijst: if self.masten_tonen { self.masten.clone() } else { Vec::new() } })
+            .with_plugin(KazernesLaag { lijst: if self.kazernes_tonen { self.kazernes.clone() } else { Vec::new() } })
+            .with_plugin(ZiekenhuizenLaag { lijst: if self.ziekenhuizen_tonen { self.ziekenhuizen.clone() } else { Vec::new() } })
             .with_plugin(Helis { lijst: if self.helis_tonen { self.helis.clone() } else { Vec::new() } });
         // Warmtekaart vervangt de losse markers (anders te druk); anders de gewone markers.
         if self.warmtekaart {
@@ -2798,6 +2910,12 @@ impl App {
                                     .on_hover_text("OpenSeaMap-overlay: boeien, vaargeulen, havens");
                                 ui.checkbox(&mut self.steunpunten_tonen, RichText::new("MMT/posten").small())
                                     .on_hover_text("4 Lifeliner-bases (H) + unieke posten uit de meldingen");
+                                let kaz_lbl = if self.kazernes_gehaald { format!("kazernes ({})", self.kazernes.len()) } else { "kazernes".to_string() };
+                                ui.checkbox(&mut self.kazernes_tonen, RichText::new(kaz_lbl).small())
+                                    .on_hover_text("exacte brandweerkazernes uit OpenStreetMap (/api/kazernes, ODbL)");
+                                let zkh_lbl = if self.ziekenhuizen_gehaald { format!("ziekenhuizen ({})", self.ziekenhuizen.len()) } else { "ziekenhuizen".to_string() };
+                                ui.checkbox(&mut self.ziekenhuizen_tonen, RichText::new(zkh_lbl).small())
+                                    .on_hover_text("ziekenhuizen en SEH (rood) uit OpenStreetMap (/api/ziekenhuizen, ODbL)");
                                 ui.checkbox(&mut self.verkeer_tonen, RichText::new("verkeer").small())
                                     .on_hover_text("live files en wegwerkzaamheden langs de weg (ANWB via /api/verkeer)");
                                 let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
@@ -3747,6 +3865,8 @@ impl eframe::App for App {
         eframe::set_value(storage, "thema_modus", &self.thema_modus);
         eframe::set_value(storage, "nav_compact", &self.nav_compact);
         eframe::set_value(storage, "masten_tonen", &self.masten_tonen);
+        eframe::set_value(storage, "kazernes_tonen", &self.kazernes_tonen);
+        eframe::set_value(storage, "ziekenhuizen_tonen", &self.ziekenhuizen_tonen);
         eframe::set_value(storage, "builder_vraag", &self.builder.vraag);
         eframe::set_value(storage, "builder_opgeslagen", &self.builder.opgeslagen);
     }
