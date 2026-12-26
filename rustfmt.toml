@@ -1,0 +1,4 @@
+# Compacte stijl zoals de rest van de repo (regels tot 120 tekens).
+# Niet blind over de hele repo draaien tijdens lopend werk op andere branches.
+max_width = 120
+use_small_heuristics = "Max"
