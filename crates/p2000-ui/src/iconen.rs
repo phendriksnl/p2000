@@ -7,11 +7,11 @@
 use egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Shape, Stroke, TextureHandle};
 
 /// Namen in de volgorde van de atlas (alfabetisch, zoals de bestandsnamen).
-pub const ICONEN: [&str; 38] = [
+pub const ICONEN: [&str; 39] = [
     "alarm", "ambulance", "autovlam", "bliksem", "botsing", "brancard", "brug", "co", "contact", "dier", "druppel",
-    "gebouw", "gevaar", "geweld", "golf", "grip", "hart", "heli", "herbezetting", "huisvlam", "kegel", "lift", "melder",
-    "moersleutel", "oefening", "oog", "personen", "punt", "rook", "schild", "schip", "slot", "snel", "stank", "trein",
-    "vergrootglas", "vlag", "vlam",
+    "gebouw", "gevaar", "geweld", "golf", "grip", "hart", "heli", "herbezetting", "huisvlam", "kegel", "lift", "mast",
+    "melder", "moersleutel", "oefening", "oog", "personen", "punt", "rook", "schild", "schip", "slot", "snel", "stank",
+    "trein", "vergrootglas", "vlag", "vlam",
 ];
 const PER_RIJ: usize = 8;
 const ATLAS: &[u8] = include_bytes!("iconen.png");
@@ -227,9 +227,9 @@ mod tests {
         }
         assert_eq!(naam_voor(None), "punt");
         assert_eq!(index("vlam"), ICONEN.len() - 1);
-        // Elk icoon in de atlas wordt gebruikt (behalve de stip)
+        // Elk icoon in de atlas wordt gebruikt (behalve de stip en de mast op de kaartlaag)
         for i in ICONEN {
-            assert!(i == "punt" || p2000_model::incident::soorten().any(|(c, _)| naam_voor(Some(c)) == i), "{i} ongebruikt");
+            assert!(i == "punt" || i == "mast" || p2000_model::incident::soorten().any(|(c, _)| naam_voor(Some(c)) == i), "{i} ongebruikt");
         }
     }
 }

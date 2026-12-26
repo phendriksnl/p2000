@@ -146,6 +146,25 @@ Dat blijft zonder afhankelijkheden en werkt ook met de klassieke demodulator: za
   - het getrainde model bevat geen meldingen en mag wel in de repo (klein, enkele honderden kB).
 - Werkwijze en kosten in het homelab: `GPU-HUUR` (homelab-docs).
 
+### Synthetische rooktest op RTX 4090 (26-12-2026)
+
+`FlexDemodNet` (65.841 parameters, 257 KB float32) getraind met `augmentatie.py` op 25,6 kS/s 2-FSK frames
+(300 stappen × 32 × 256 bits) + SNR-evaluatie (51.200 bits/punt), **klaar in 6,1 s** op 1× `NVIDIA GeForce RTX 4090`
+(`EU-RO-1`, pod direct na afloop verwijderd):
+
+| Kanaal | SNR | Klassieke discriminator BER | `FlexDemodNet` BER |
+|---|---|---|---|
+| AWGN + freq-offset (±1,5 kHz) | −4 dB | 18,89 % | **5,78 %** |
+| AWGN + freq-offset (±1,5 kHz) | 0 dB | 3,75 % | **0,29 %** |
+| AWGN + freq-offset (±1,5 kHz) | +2 dB | 0,86 % | **0,03 %** |
+| Simulcast + freq-offset | 0 dB | 9,05 % | **1,40 %** |
+| Simulcast + freq-offset | +4 dB | 3,98 % | **0,40 %** |
+| Simulcast + freq-offset | +8 dB | 1,65 % | **0,11 %** |
+| Simulcast + freq-offset | +14 dB | 0,41 % | **0,01 %** |
+
+*Let op: gemeten op synthetische IQ; de werkelijke winst op echte `p2000-sdr`-opnames volgt zodra `flex-label` de
+`.npz`-dataset levert.*
+
 ## 7. Plan
 
 Uitgewerkt als fase 1, 3 en ML-1 t/m ML-4 in [BOUWPLAN.md](BOUWPLAN.md). In het kort:

@@ -1145,25 +1145,28 @@ impl Plugin for Masten {
         if self.lijst.is_empty() {
             return;
         }
+        let tex = crate::iconen::textuur(ui.ctx());
+        let mast_idx = crate::iconen::index("mast");
         let painter = ui.painter().with_clip_rect(response.rect);
         let muis = response.hover_pos();
-        let toon_labels = memory.zoom() >= 11.0;
-        let kleur = Color32::from_rgb(0xf2, 0xa5, 0x41);
+        let toon_labels = memory.zoom() >= 12.0;
+        let schijf = Color32::from_rgb(0x1f, 0x29, 0x33);
+        let ring = Color32::from_rgb(0xf2, 0xa5, 0x41);
+        let straal = if memory.zoom() >= 11.0 { 11.5 } else { 8.5 };
         for m in &self.lijst {
             let p = projector.project(lon_lat(m.lon, m.lat)).to_pos2();
             if !response.rect.expand(24.0).contains(p) {
                 continue;
             }
-            let r = 6.0;
-            let tri = vec![p + egui::vec2(0.0, -r * 1.4), p + egui::vec2(r, r * 0.7), p + egui::vec2(-r, r * 0.7)];
-            painter.add(egui::Shape::convex_polygon(tri, kleur, Stroke::new(1.2, Color32::from_black_alpha(190))));
-            painter.circle_filled(p + egui::vec2(0.0, -r * 1.4), 2.0, Color32::WHITE);
-            let hover = muis.is_some_and(|mu| mu.distance(p) < 11.0);
+            // Donkere schijf met amber rand en eigen zendmast-icoon (vakwerkmast + radiogolven)
+            painter.circle(p, straal, schijf, Stroke::new(1.6, ring));
+            crate::iconen::teken(&painter, &tex, mast_idx, egui::Rect::from_center_size(p, egui::vec2(straal * 1.45, straal * 1.45)), Color32::WHITE);
+            let hover = muis.is_some_and(|mu| mu.distance(p) < straal + 4.0);
             if toon_labels || hover {
                 let h = m.hoogte_m.map(|v| format!(" · {v:.0} m")).unwrap_or_default();
                 let s = if m.soort.is_empty() { String::new() } else { format!(" ({})", m.soort) };
                 let tekst = format!("{}{h}{s}", m.naam);
-                let pos = p + egui::vec2(9.0, -7.0);
+                let pos = p + egui::vec2(straal + 4.0, -7.0);
                 let g = painter.layout_no_wrap(tekst, egui::FontId::proportional(11.0), Color32::WHITE);
                 painter.rect_filled(egui::Rect::from_min_size(pos, g.size()).expand(2.0), 3.0, Color32::from_black_alpha(185));
                 painter.galley(pos, g, Color32::WHITE);
