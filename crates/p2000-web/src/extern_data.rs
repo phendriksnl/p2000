@@ -29,6 +29,9 @@ pub struct VerkeerPunt {
     pub tot_lat: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tot_lon: Option<f64>,
+    /// Gedecodeerde weg-polyline (`[lat, lon]`-paren) voor exacte weergave langs de snelweg.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub punten: Vec<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,6 +63,36 @@ async fn curl_get(url: &str, extra_header: Option<(&str, &str)>) -> anyhow::Resu
     Ok(out.stdout)
 }
 
+/// Decodeert een Google Encoded Polyline (`1e-5` graad nauwkeurigheid) naar `[lat, lon]`-paren.
+pub fn decode_polyline(s: &str) -> Vec<[f64; 2]> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let (mut lat, mut lon) = (0i64, 0i64);
+    let mut uit = Vec::new();
+    let mut next_val = |idx: &mut usize| -> Option<i64> {
+        let (mut res, mut shift) = (0i64, 0u32);
+        loop {
+            let byte = (*b.get(*idx)? as i64).checked_sub(63)?;
+            *idx += 1;
+            res |= (byte & 0x1f) << shift;
+            shift += 5;
+            if byte < 0x20 {
+                return Some(if (res & 1) != 0 { !(res >> 1) } else { res >> 1 });
+            }
+            if shift > 60 {
+                return None;
+            }
+        }
+    };
+    while i < b.len() {
+        let (Some(dl), Some(do_)) = (next_val(&mut i), next_val(&mut i)) else { break };
+        lat += dl;
+        lon += do_;
+        uit.push([lat as f64 / 1e5, lon as f64 / 1e5]);
+    }
+    uit
+}
+
 pub fn parse_anwb(body: &[u8]) -> Vec<VerkeerPunt> {
     let Ok(v) = serde_json::from_slice::<Value>(body) else { return Vec::new() };
     let mut uit = Vec::new();
@@ -80,6 +113,7 @@ pub fn parse_anwb(body: &[u8]) -> Vec<VerkeerPunt> {
                         .unwrap_or("")
                         .trim()
                         .to_string();
+                    let punten = it["polyline"].as_str().map(decode_polyline).unwrap_or_default();
                     uit.push(VerkeerPunt {
                         weg: it["road"].as_str().or_else(|| r["road"].as_str()).unwrap_or("").to_string(),
                         categorie: cat.to_string(),
@@ -92,6 +126,7 @@ pub fn parse_anwb(body: &[u8]) -> Vec<VerkeerPunt> {
                         lon,
                         tot_lat,
                         tot_lon,
+                        punten,
                     });
                 }
             }
@@ -229,6 +264,15 @@ pub async fn waarschuwingen(cache: &ExternCache, api_key: Option<&str>) -> Vec<W
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_polyline_werkt() {
+        // Standaard Google Polyline-voorbeeld: (38.5, -120.2), (40.7, -120.95), (43.252, -126.453)
+        let pts = decode_polyline("_p~iF~ps|U_ulLnnqC_mqNvxq`@");
+        assert_eq!(pts.len(), 3);
+        assert!((pts[0][0] - 38.5).abs() < 1e-4 && (pts[0][1] + 120.2).abs() < 1e-4);
+        assert!((pts[2][0] - 43.252).abs() < 1e-4 && (pts[2][1] + 126.453).abs() < 1e-4);
+    }
 
     #[test]
     fn parse_anwb_werkt() {

@@ -235,9 +235,11 @@ pub struct VerkeerPunt {
     pub tot_lat: Option<f64>,
     #[serde(default)]
     pub tot_lon: Option<f64>,
+    #[serde(default)]
+    pub punten: Vec<[f64; 2]>,
 }
 
-/// Verkeerslaag: files (rood/oranje lijn + stip) en wegwerkzaamheden (amber stip) met hover-tooltip.
+/// Verkeerslaag: files (rood/oranje lijn langs de weg-polyline) en wegwerkzaamheden (amber stip) met hover-tooltip.
 pub struct VerkeerLaag {
     pub punten: Vec<VerkeerPunt>,
 }
@@ -252,7 +254,7 @@ impl Plugin for VerkeerLaag {
         let mut tip: Option<String> = None;
         for v in &self.punten {
             let p1 = projector.project(lon_lat(v.lon, v.lat)).to_pos2();
-            if !response.rect.expand(40.0).contains(p1) {
+            if !response.rect.expand(80.0).contains(p1) && v.punten.is_empty() {
                 continue;
             }
             let is_jam = v.categorie == "jams";
@@ -261,9 +263,13 @@ impl Plugin for VerkeerLaag {
             } else {
                 Color32::from_rgb(235, 185, 40)
             };
-            if let (Some(tl), Some(to)) = (v.tot_lat, v.tot_lon) {
+            let dikte = if is_jam { 4.0 } else { 2.5 };
+            if v.punten.len() >= 2 {
+                let lijn: Vec<egui::Pos2> = v.punten.iter().map(|&[lat, lon]| projector.project(lon_lat(lon, lat)).to_pos2()).collect();
+                painter.add(egui::Shape::line(lijn, Stroke::new(dikte, kleur)));
+            } else if let (Some(tl), Some(to)) = (v.tot_lat, v.tot_lon) {
                 let p2 = projector.project(lon_lat(to, tl)).to_pos2();
-                painter.line_segment([p1, p2], Stroke::new(if is_jam { 4.0 } else { 2.5 }, kleur));
+                painter.line_segment([p1, p2], Stroke::new(dikte, kleur));
             }
             painter.circle(p1, if is_jam { 4.5 } else { 3.5 }, kleur, Stroke::new(1.0, Color32::from_black_alpha(180)));
             if tip.is_none() && muis.is_some_and(|mu| mu.distance(p1) < 10.0) {

@@ -1755,6 +1755,7 @@ impl App {
                                 if ui.small_button("«").on_hover_text("Navigatie inklappen").clicked() {
                                     self.nav_compact = true;
                                 }
+                                ui.label(RichText::new(env!("P2000_VERSIE")).monospace().size(9.5).color(p.zacht));
                             });
                         });
                     }
@@ -2639,6 +2640,35 @@ impl App {
                             if !self.replay.aan {
                                 ui.label(RichText::new(format!("{zonder} meldingen zonder adres niet op de kaart")).small().color(p.zacht));
                             }
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Presets:").small().color(p.zacht));
+                                if ui.small_button("Brand").on_hover_text("luchtfoto + wind + luchtkwaliteit").clicked() {
+                                    self.luchtfoto = true;
+                                    self.wind_tonen = true;
+                                    self.lucht_tonen = true;
+                                }
+                                if ui.small_button("Water").on_hover_text("vaargeulen + helikopters").clicked() {
+                                    self.seamap_tonen = true;
+                                    self.helis_tonen = true;
+                                }
+                                if ui.small_button("Weg").on_hover_text("verkeer + helikopters").clicked() {
+                                    self.verkeer_tonen = true;
+                                    self.helis_tonen = true;
+                                }
+                                if ui.small_button("Reset").on_hover_text("alle extra overlays uit").clicked() {
+                                    self.luchtfoto = false;
+                                    self.warmtekaart = false;
+                                    self.wind_tonen = false;
+                                    self.buienradar = false;
+                                    self.lucht_tonen = false;
+                                    self.waarschuwingen_tonen = false;
+                                    self.masten_tonen = false;
+                                    self.seamap_tonen = false;
+                                    self.steunpunten_tonen = false;
+                                    self.verkeer_tonen = false;
+                                }
+                            });
+                            ui.separator();
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("Kaart:").small());
                                 ui.selectable_value(&mut self.replay.aan, false, RichText::new("live").small());
@@ -2657,20 +2687,10 @@ impl App {
                                     ui.selectable_value(&mut self.kaartlaag, l, RichText::new(naam).small());
                                 }
                             });
-                            ui.horizontal(|ui| {
-                                let tex = crate::iconen::textuur(ui.ctx());
-                                let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                                crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("heli"), r, p.tekst);
-                                ui.checkbox(&mut self.helis_tonen, RichText::new(format!("helikopters ({})", self.helis.len())).small())
-                                    .on_hover_text("live via ADS-B; traumaheli's, politie en kustwacht als ze een transponder uitzenden");
-                                ui.hyperlink_to(RichText::new("ADS-B: adsb.lol (ODbL)").small().weak(), "https://adsb.lol");
-                            });
+                            ui.separator();
+                            ui.label(RichText::new("WEER & LUCHT").size(9.5).strong().color(p.zacht));
                             ui.horizontal_wrapped(|ui| {
                                 let tex = crate::iconen::textuur(ui.ctx());
-                                let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
-                                crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("ui-warmte"), r, p.rood);
-                                ui.checkbox(&mut self.warmtekaart, RichText::new("warmtekaart").small())
-                                    .on_hover_text("dichtheid van de zichtbare meldingen als gekleurde waas");
                                 let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
                                 crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("ui-wind"), r, p.accent);
                                 ui.checkbox(&mut self.wind_tonen, RichText::new("wind").small())
@@ -2679,25 +2699,33 @@ impl App {
                                 crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("ui-regen"), r, p.tekst);
                                 ui.checkbox(&mut self.buienradar, RichText::new("buienradar").small())
                                     .on_hover_text("neerslagradar (RainViewer) als overlay");
+                                ui.checkbox(&mut self.lucht_tonen, RichText::new("luchtkwaliteit").small())
+                                    .on_hover_text("Open-Meteo Air Quality: PM2.5, PM10, NO₂ en European AQI");
+                                ui.checkbox(&mut self.waarschuwingen_tonen, RichText::new("KNMI-alerts").small())
+                                    .on_hover_text("KNMI weerwaarschuwingen (code geel/oranje/rood; vereist KNMI_API_KEY op de server)");
+                            });
+                            ui.label(RichText::new("INFRASTRUCTUUR & LAGEN").size(9.5).strong().color(p.zacht));
+                            ui.horizontal_wrapped(|ui| {
+                                let tex = crate::iconen::textuur(ui.ctx());
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                                crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("heli"), r, p.tekst);
+                                ui.checkbox(&mut self.helis_tonen, RichText::new(format!("helikopters ({})", self.helis.len())).small())
+                                    .on_hover_text("live via ADS-B; traumaheli's, politie en kustwacht als ze een transponder uitzenden");
                                 let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
                                 crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("mast"), r, p.accent);
-                                let mast_lbl = if self.masten_gehaald {
-                                    format!("masten ({})", self.masten.len())
-                                } else {
-                                    "masten".to_string()
-                                };
+                                let mast_lbl = if self.masten_gehaald { format!("masten ({})", self.masten.len()) } else { "masten".to_string() };
                                 ui.checkbox(&mut self.masten_tonen, RichText::new(mast_lbl).small())
                                     .on_hover_text("optionele opstelpunten uit /api/masten (C2000/P2000 staat niet in het Antenneregister)");
                                 ui.checkbox(&mut self.seamap_tonen, RichText::new("vaargeulen").small())
-                                    .on_hover_text("OpenSeaMap-overlay: boeien, vaargeulen, havens (handig bij te water / scheepsbrand)");
-                                ui.checkbox(&mut self.lucht_tonen, RichText::new("luchtkwaliteit").small())
-                                    .on_hover_text("Open-Meteo Air Quality: PM2.5, PM10, NO₂ en European AQI");
+                                    .on_hover_text("OpenSeaMap-overlay: boeien, vaargeulen, havens");
                                 ui.checkbox(&mut self.steunpunten_tonen, RichText::new("MMT/posten").small())
                                     .on_hover_text("4 Lifeliner-bases (H) + unieke posten uit de meldingen");
                                 ui.checkbox(&mut self.verkeer_tonen, RichText::new("verkeer").small())
-                                    .on_hover_text("live files en wegwerkzaamheden (ANWB via /api/verkeer)");
-                                ui.checkbox(&mut self.waarschuwingen_tonen, RichText::new("KNMI-alerts").small())
-                                    .on_hover_text("KNMI weerwaarschuwingen (code geel/oranje/rood; vereist KNMI_API_KEY op de server)");
+                                    .on_hover_text("live files en wegwerkzaamheden langs de weg (ANWB via /api/verkeer)");
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                                crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("ui-warmte"), r, p.rood);
+                                ui.checkbox(&mut self.warmtekaart, RichText::new("warmtekaart").small())
+                                    .on_hover_text("dichtheid van de zichtbare meldingen als gekleurde waas");
                                 ui.checkbox(&mut self.legenda, RichText::new("legenda").small()).on_hover_text("wat de iconen betekenen");
                             });
                             if self.masten_tonen && self.masten_gehaald && self.masten.is_empty() {
