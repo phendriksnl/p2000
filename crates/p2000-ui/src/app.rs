@@ -1239,7 +1239,7 @@ fn legenda(ui: &mut egui::Ui) {
             ui.label(RichText::new(d).small());
         }
     });
-    ui.label(RichText::new("Gloed: minder dan 15 minuten oud. Cijfer: meldingen dicht bij elkaar (klik om in te zoomen); \
+    ui.label(RichText::new("Gloed: minder dan 15 minuten oud (vervaagt). Cijfer: meldingen dicht bij elkaar (klik om in te zoomen); \
         de ring toont de verdeling over de disciplines.").small().weak());
     let grijs = Color32::from_gray(90);
     egui::ScrollArea::vertical().max_height(260.0).id_salt("p2000-legenda").show(ui, |ui| {
@@ -1315,7 +1315,6 @@ impl Plugin for Markers<'_> {
     fn run(self: Box<Self>, ui: &mut egui::Ui, response: &egui::Response, projector: &Projector, memory: &MapMemory) {
         let tex = crate::iconen::textuur(ui.ctx());
         let painter = ui.painter().with_clip_rect(response.rect);
-        let tijd = ui.input(|i| i.time);
         let muis = response.hover_pos();
         // Schermposities; geselecteerde los en als laatste (bovenop)
         let mut punten: Vec<(Pos2, &Punt)> = self.punten.iter().map(|p| (projector.project(p.pos).to_pos2(), p)).collect();
@@ -1382,7 +1381,7 @@ impl Plugin for Markers<'_> {
             aandelen.sort_by_key(|a| std::cmp::Reverse(a.1));
             let vers = leden.iter().map(|m| m.1.vers).fold(0.0, f32::max);
             vers_aan |= vers > 0.0;
-            crate::iconen::cluster(&painter, *c, &aandelen, vers, tijd);
+            crate::iconen::cluster(&painter, *c, &aandelen, vers);
             if let Some(d) = muis.map(|m| m.distance(*c)) {
                 if d < 20.0 && beste.is_none_or(|(bd, _)| d < bd) {
                     beste = Some((d, i));
@@ -1392,7 +1391,7 @@ impl Plugin for Markers<'_> {
         for (i, (p, m)) in losse.iter().enumerate() {
             vers_aan |= m.vers > 0.0;
             let pin = crate::iconen::Pin { kleur: m.kleur, icoon: m.icoon, vers: m.vers, geselecteerd: m.sel, dekking: m.dekking };
-            crate::iconen::pin(&painter, &tex, *p, &pin, tijd);
+            crate::iconen::pin(&painter, &tex, *p, &pin);
             if let Some(d) = muis.map(|mu| mu.distance(crate::iconen::kop(*p, m.sel))) {
                 if d < crate::iconen::straal(m.sel) + 3.0 && beste.is_none_or(|(bd, _)| d < bd) {
                     beste = Some((d, clusters.len() + i));
@@ -1400,7 +1399,8 @@ impl Plugin for Markers<'_> {
             }
         }
         if vers_aan {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            // Gloed neemt af met de leeftijd: af en toe opnieuw tekenen is genoeg
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(30));
         }
         let Some((_, i)) = beste else { return };
         if i < clusters.len() {
@@ -1839,94 +1839,94 @@ impl App {
                 if sel {
                     fill = ui.visuals().selection.bg_fill.gamma_multiply(0.5);
                 }
-                let r = egui::Frame::new()
-                    .fill(fill)
-                    .corner_radius(6.0)
-                    .inner_margin(egui::Margin { left: 10, right: 8, top: 6, bottom: 6 })
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(tijd_kort(&m.tijd)).monospace());
-                            badge(ui, &m.discipline, discipline_kleur(&m.discipline));
-                            if m.prio != Prio::Unknown {
-                                badge(ui, m.prio.as_str(), prio_kleur(m.prio));
-                            }
-                            if let Some(a) = adres(&m.tekst) {
-                                if ui.small_button("🗺").on_hover_text(format!("kaart: {}", a.tekst())).clicked() {
-                                    popup = Some((m.clone(), a));
+                // De hele melding is aanklikbaar (selecteren en de kaart ernaast erop centreren). Een scope met `sense`
+                // registreert zijn klikvlak vóór de inhoud, zodat de knoppen erin zelf aanklikbaar blijven.
+                let kaart_r = ui.scope_builder(egui::UiBuilder::new().id_salt(("melding", &m.id)).sense(egui::Sense::click()), |ui| {
+                    ui.style_mut().interaction.selectable_labels = false;
+                    egui::Frame::new()
+                        .fill(fill)
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin { left: 10, right: 8, top: 6, bottom: 6 })
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(tijd_kort(&m.tijd)).monospace());
+                                badge(ui, &m.discipline, discipline_kleur(&m.discipline));
+                                if m.prio != Prio::Unknown {
+                                    badge(ui, m.prio.as_str(), prio_kleur(m.prio));
                                 }
-                            }
-                            if let Some(p) = &m.plaats {
-                                ui.label(RichText::new(p).strong());
-                            }
-                            #[cfg(target_arch = "wasm32")]
-                            if let Some(d) = afstand {
-                                ui.label(RichText::new(format!("📍 {d:.1} km")).small().weak());
-                            }
-                            if let Some(l) = m.locatie.as_ref().filter(|l| !l.gemeente.is_empty() && m.plaats.as_deref() != Some(l.gemeente.as_str())) {
-                                ui.label(RichText::new(format!("gem. {}", l.gemeente)).small())
-                                    .on_hover_text(format!("{} ({})", l.naam, l.precisie));
-                            }
-                            if let Some(i) = &m.incident {
-                                crate::iconen::klein(ui, Some(i), discipline_kleur(&m.discipline), 15.0);
-                                ui.label(RichText::new(p2000_model::incident::soort_naam(i)).small().strong().color(amber(ui)));
-                            }
-                            if let (Some(b), Some(n)) = (&m.bundel, m.bundel_n.filter(|n| *n >= 2)) {
-                                if ui.small_button(format!("🔗 {n}")).on_hover_text(format!("incident: {n} meldingen op deze plek")).clicked() {
-                                    bundel_open = Some(b.clone());
+                                if let Some(a) = adres(&m.tekst) {
+                                    if ui.small_button("🗺").on_hover_text(format!("kaart: {}", a.tekst())).clicked() {
+                                        popup = Some((m.clone(), a));
+                                    }
                                 }
+                                if let Some(p) = &m.plaats {
+                                    ui.label(RichText::new(p).strong());
+                                }
+                                #[cfg(target_arch = "wasm32")]
+                                if let Some(d) = afstand {
+                                    ui.label(RichText::new(format!("📍 {d:.1} km")).small().weak());
+                                }
+                                if let Some(l) = m.locatie.as_ref().filter(|l| !l.gemeente.is_empty() && m.plaats.as_deref() != Some(l.gemeente.as_str())) {
+                                    ui.label(RichText::new(format!("gem. {}", l.gemeente)).small())
+                                        .on_hover_text(format!("{} ({})", l.naam, l.precisie));
+                                }
+                                if let Some(i) = &m.incident {
+                                    crate::iconen::klein(ui, Some(i), discipline_kleur(&m.discipline), 15.0);
+                                    ui.label(RichText::new(p2000_model::incident::soort_naam(i)).small().strong().color(amber(ui)));
+                                }
+                                if let (Some(b), Some(n)) = (&m.bundel, m.bundel_n.filter(|n| *n >= 2)) {
+                                    if ui.small_button(format!("🔗 {n}")).on_hover_text(format!("incident: {n} meldingen op deze plek")).clicked() {
+                                        bundel_open = Some(b.clone());
+                                    }
+                                }
+                                if let Some(z) = &m.ziekenhuis {
+                                    ui.label(RichText::new(format!("→ {z}")).small()).on_hover_text("bestemming (ziekenhuis)");
+                                }
+                                if ui.small_button("🔗 deel").on_hover_text("deel deze melding (link met kaartje)").clicked() {
+                                    deel_link(ui.ctx(), &format!("{}/melding/{}", self.basis, m.id));
+                                    gedeeld = true;
+                                }
+                                if let Some(r) = m.regio {
+                                    ui.label(RichText::new(regio::naam(r)).small().weak())
+                                        .on_hover_text("veiligheidsregio (afgeleid uit plaats of eenheidsnummer)");
+                                }
+                                if m.beschadigd {
+                                    ui.label(RichText::new("⚠ bitfouten").small().weak());
+                                }
+                            });
+                            ui.label(RichText::new(&m.tekst).size(15.0));
+                            if let Some(w) = &m.weer {
+                                ui.label(RichText::new(format!("🌦 {}", w.kort())).small().weak())
+                                    .on_hover_text(format!("weer bij binnenkomst (Open-Meteo); windstoten {:.0} km/u", w.windstoten_kmh));
                             }
-                            if let Some(z) = &m.ziekenhuis {
-                                ui.label(RichText::new(format!("→ {z}")).small()).on_hover_text("bestemming (ziekenhuis)");
+                            // Eenheden (capcode.nl) met omschrijving; overige capcodes kaal
+                            for e in &m.eenheden {
+                                ui.label(RichText::new(format!("▸ {}", e.kort())).small())
+                                    .on_hover_text(format!("{} · {} · capcode.nl", e.discipline, e.regio));
                             }
-                            if ui.small_button("🔗 deel").on_hover_text("deel deze melding (link met kaartje)").clicked() {
-                                deel_link(ui.ctx(), &format!("{}/melding/{}", self.basis, m.id));
-                                gedeeld = true;
+                            let kaal: Vec<String> = m
+                                .capcodes
+                                .iter()
+                                .filter(|c| !m.eenheden.iter().any(|e| e.capcode == **c))
+                                .map(|c| format!("{c:07}"))
+                                .collect();
+                            let mut onder = kaal.join(" ");
+                            if !onder.is_empty() {
+                                onder += "  ·  ";
                             }
-                            if let Some(r) = m.regio {
-                                ui.label(RichText::new(regio::naam(r)).small().weak())
-                                    .on_hover_text("veiligheidsregio (afgeleid uit plaats of eenheidsnummer)");
+                            onder += &m.nodes.join(", ");
+                            if let Some(r) = m.rssi {
+                                onder += &format!("  ·  {r:.0} dBm");
                             }
-                            if m.beschadigd {
-                                ui.label(RichText::new("⚠ bitfouten").small().weak());
-                            }
-                        });
-                        // De tekst is het klikdoel om de melding te selecteren (knoppen in de kopregel blijven zo
-                        // zelf aanklikbaar; een kaart-brede klik zou die opslokken).
-                        if ui
-                            .add(egui::Label::new(RichText::new(&m.tekst).size(15.0)).sense(egui::Sense::click()))
-                            .on_hover_text("klik om te selecteren (posten → incident op de kaart)")
-                            .clicked()
-                        {
-                            klik = Some(m.id.clone());
-                        }
-                        if let Some(w) = &m.weer {
-                            ui.label(RichText::new(format!("🌦 {}", w.kort())).small().weak())
-                                .on_hover_text(format!("weer bij binnenkomst (Open-Meteo); windstoten {:.0} km/u", w.windstoten_kmh));
-                        }
-                        // Eenheden (capcode.nl) met omschrijving; overige capcodes kaal
-                        for e in &m.eenheden {
-                            ui.label(RichText::new(format!("▸ {}", e.kort())).small())
-                                .on_hover_text(format!("{} · {} · capcode.nl", e.discipline, e.regio));
-                        }
-                        let kaal: Vec<String> = m
-                            .capcodes
-                            .iter()
-                            .filter(|c| !m.eenheden.iter().any(|e| e.capcode == **c))
-                            .map(|c| format!("{c:07}"))
-                            .collect();
-                        let mut onder = kaal.join(" ");
-                        if !onder.is_empty() {
-                            onder += "  ·  ";
-                        }
-                        onder += &m.nodes.join(", ");
-                        if let Some(r) = m.rssi {
-                            onder += &format!("  ·  {r:.0} dBm");
-                        }
-                        ui.label(RichText::new(onder).small().weak());
-                    });
+                            ui.label(RichText::new(onder).small().weak());
+                        })
+                });
+                if kaart_r.response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    klik = Some(m.id.clone());
+                }
                 // Gekleurde streep links
-                let rect = r.response.rect;
+                let rect = kaart_r.inner.response.rect;
                 ui.painter().rect_filled(
                     egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height())),
                     egui::CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 },

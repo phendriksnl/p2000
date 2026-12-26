@@ -128,15 +128,15 @@ pub fn kop(p: Pos2, geselecteerd: bool) -> Pos2 {
     p - vec2(0.0, r * 1.45)
 }
 
-/// Druppelvormige pin met de punt op `p`; `tijd` (s) laat de gloed pulseren.
-pub fn pin(painter: &Painter, tex: &TextureHandle, p: Pos2, pin: &Pin, tijd: f64) {
+/// Druppelvormige pin met de punt op `p`. De gloed staat stil (geen animatie: die liet de hele UI 20x per seconde
+/// opnieuw tekenen, op een telefoon zonde van de accu); hij neemt af met de leeftijd.
+pub fn pin(painter: &Painter, tex: &TextureHandle, p: Pos2, pin: &Pin) {
     let r = straal(pin.geselecteerd);
     let c = kop(p, pin.geselecteerd);
     let a = pin.dekking.clamp(0.0, 1.0);
     if pin.vers > 0.0 {
-        let puls = 0.5 + 0.5 * ((tijd * 3.0).sin() as f32);
-        let g = pin.vers * (0.35 + 0.35 * puls) * a;
-        painter.circle_filled(c, r + 5.0 + 4.0 * puls, pin.kleur.gamma_multiply(g * 0.6));
+        let g = pin.vers * 0.6 * a;
+        painter.circle_filled(c, r + 7.0, pin.kleur.gamma_multiply(g * 0.5));
         painter.circle_filled(c, r + 3.0, pin.kleur.gamma_multiply(g));
     }
     // Schaduw bij de punt
@@ -163,13 +163,12 @@ pub fn pin(painter: &Painter, tex: &TextureHandle, p: Pos2, pin: &Pin, tijd: f64
 }
 
 /// Cluster: donkere schijf met het aantal en een ring die per discipline verdeeld is (`aandelen`: kleur, aantal).
-pub fn cluster(painter: &Painter, c: Pos2, aandelen: &[(Color32, usize)], vers: f32, tijd: f64) {
+pub fn cluster(painter: &Painter, c: Pos2, aandelen: &[(Color32, usize)], vers: f32) {
     let n: usize = aandelen.iter().map(|a| a.1).sum();
     let r = 13.0 + (n as f32).ln().max(0.0) * 3.0;
     if vers > 0.0 {
-        let puls = 0.5 + 0.5 * ((tijd * 3.0).sin() as f32);
         let kleur = aandelen.iter().max_by_key(|a| a.1).map_or(Color32::WHITE, |a| a.0);
-        painter.circle_filled(c, r + 4.0 + 4.0 * puls, kleur.gamma_multiply(vers * (0.2 + 0.25 * puls)));
+        painter.circle_filled(c, r + 6.0, kleur.gamma_multiply(vers * 0.35));
     }
     painter.circle_filled(c, r, Color32::from_rgb(24, 24, 28));
     // Ring in stukken, beginnend bovenaan
