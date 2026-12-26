@@ -422,6 +422,8 @@ pub struct App {
     warmtekaart: bool,
     /// Legenda van de iconen op de kaart open.
     legenda: bool,
+    /// Inklapbare kaartlagen-kaart linksboven op de kaart.
+    kaart_paneel_open: bool,
     /// Textuur van de warmtekaart (blijft tussen frames bestaan zodat hij geldig is bij het tekenen).
     warmte_tex: Option<egui::TextureHandle>,
     /// Buienradar-overlay (RainViewer) op de kaart.
@@ -595,6 +597,7 @@ impl App {
             scanner_spreek: cc.storage.and_then(|st| eframe::get_value(st, "scanner_spreek")).unwrap_or(false),
             warmtekaart: cc.storage.and_then(|st| eframe::get_value(st, "warmtekaart")).unwrap_or(false),
             legenda: false,
+            kaart_paneel_open: cc.storage.and_then(|st| eframe::get_value(st, "kaart_paneel_open")).unwrap_or(false),
             warmte_tex: None,
             buienradar: cc.storage.and_then(|st| eframe::get_value(st, "buienradar")).unwrap_or(false),
             radar_pad: String::new(),
@@ -1103,12 +1106,34 @@ pub fn stip(ui: &mut egui::Ui, kleur: Color32) -> egui::Response {
 }
 
 fn badge(ui: &mut egui::Ui, tekst: &str, kleur: Color32) {
-    let tekstkleur = if kleur.r() as u32 + kleur.g() as u32 + kleur.b() as u32 > 450 { Color32::BLACK } else { Color32::WHITE };
-    egui::Frame::new()
-        .fill(kleur)
-        .corner_radius(4.0)
-        .inner_margin(egui::Margin::symmetric(5, 1))
-        .show(ui, |ui| ui.label(RichText::new(tekst).color(tekstkleur).small().strong()));
+    crate::stijl::badge(ui, tekst, crate::stijl::leesbaar_op(kleur), kleur);
+}
+
+/// Meldingstekst waarbij bekende P2000-afkortingen (THV, OVD-G, OMS, ...) subtiel onderstreept zijn
+/// en bij hover een korte uitleg tonen.
+fn meldingtekst(ui: &mut egui::Ui, tekst: &str, grootte: f32) {
+    let stukken = p2000_model::afkortingen::splits(tekst);
+    if !stukken.iter().any(|s| s.afkorting.is_some()) {
+        ui.label(RichText::new(tekst).size(grootte));
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
+        for s in stukken {
+            match s.afkorting {
+                Some(a) => {
+                    ui.label(RichText::new(s.tekst).size(grootte).underline()).on_hover_ui(|ui| {
+                        ui.label(RichText::new(format!("{} — {}", a.code, a.naam)).strong());
+                        ui.label(RichText::new(a.categorie).small().weak());
+                        ui.label(a.uitleg);
+                    });
+                }
+                None => {
+                    ui.label(RichText::new(s.tekst).size(grootte));
+                }
+            }
+        }
+    });
 }
 
 /// Markers op de kaart; klik selecteert een melding.
@@ -1528,7 +1553,13 @@ impl App {
                                 Weergave::Tabbladen => self.tab == tab,
                                 Weergave::Vensters => self.vensters.contains(&tab),
                             };
-                            let tekst = if compact { kort } else { naam };
+                            let tekst = if compact {
+                                kort.to_string()
+                            } else if tab == Tab::Lopend && !self.lopend.is_empty() {
+                                format!("{naam} ({})", self.lopend.len())
+                            } else {
+                                naam.to_string()
+                            };
                             let b = egui::Button::new(RichText::new(tekst).color(if actief { p.accent } else { p.tekst }))
                                 .fill(if actief { p.accent_bg } else { Color32::TRANSPARENT })
                                 .stroke(if actief { Stroke::new(1.0, p.accent) } else { Stroke::NONE })
@@ -1685,6 +1716,12 @@ impl App {
         let voor = self.filter.clone();
         ui.add(egui::TextEdit::singleline(&mut self.filter.zoek).hint_text("zoeken… (a b = en, a | b = of)").desired_width(f32::INFINITY))
             .on_hover_text(ZOEK_UITLEG);
+        if self.filter != Filter::default() {
+            ui.add_space(3.0);
+            if ui.small_button("Wis alle filters").clicked() {
+                self.filter = Filter::default();
+            }
+        }
         ui.add_space(4.0);
         ui.label(RichText::new("Discipline").strong());
         for d in DISCIPLINES {
@@ -1996,24 +2033,29 @@ impl App {
                         _ => continue,
                     }
                 }
+                let p = crate::stijl::Palet::van(ui);
                 let sel = self.geselecteerd.as_deref() == Some(&m.id);
                 let vers = self.vers.get(&m.id).map(|t| (1.0 - (nu - t) / 30.0).clamp(0.0, 1.0) as f32);
-                let mut fill = ui.visuals().faint_bg_color;
+                let mut fill = p.vlak;
                 if let Some(v) = vers {
                     fill = fill.lerp_to_gamma(vers_kleur(ui), v * 0.8);
                     // 4 fps volstaat voor een 30 s fade en spaart flink accu op telefoons
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
                 }
-                if sel {
-                    fill = ui.visuals().selection.bg_fill.gamma_multiply(0.5);
-                }
+                let rand = if sel {
+                    fill = p.accent_bg;
+                    Stroke::new(1.5, p.accent)
+                } else {
+                    Stroke::new(1.0, p.rand)
+                };
                 // De hele melding is aanklikbaar (selecteren en de kaart ernaast erop centreren). Een scope met `sense`
                 // registreert zijn klikvlak vóór de inhoud, zodat de knoppen erin zelf aanklikbaar blijven.
                 let kaart_r = ui.scope_builder(egui::UiBuilder::new().id_salt(("melding", &m.id)).sense(egui::Sense::click()), |ui| {
                     ui.style_mut().interaction.selectable_labels = false;
                     egui::Frame::new()
                         .fill(fill)
-                        .corner_radius(6.0)
+                        .stroke(rand)
+                        .corner_radius(7.0)
                         .inner_margin(egui::Margin { left: 10, right: 8, top: 6, bottom: 6 })
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -2063,7 +2105,7 @@ impl App {
                                     ui.label(RichText::new("⚠ bitfouten").small().weak());
                                 }
                             });
-                            ui.label(RichText::new(&m.tekst).size(15.0));
+                            meldingtekst(ui, &m.tekst, 15.0);
                             if let Some(w) = &m.weer {
                                 ui.label(RichText::new(format!("🌦 {}", w.kort())).small().weak())
                                     .on_hover_text(format!("weer bij binnenkomst (Open-Meteo); windstoten {:.0} km/u", w.windstoten_kmh));
@@ -2173,7 +2215,7 @@ impl App {
                                         ui.label(RichText::new(p2000_model::incident::soort_naam(s)).small().strong());
                                     }
                                 });
-                                ui.label(&m.tekst);
+                                meldingtekst(ui, &m.tekst, 13.0);
                                 for e in &m.eenheden {
                                     ui.label(RichText::new(format!("▸ {}", e.kort())).small().weak());
                                 }
@@ -2286,49 +2328,80 @@ impl App {
             ui.add(map.with_plugin(Markers { punten, klik: &mut klik }));
         }
         let rect = ui.min_rect();
-        // Keuze voor de grenzenlaag, onder het label linksboven
+        // Compacte, inklapbare kaartlagen-kaart linksboven (teller geïntegreerd, zodat er meer kaart vrij blijft).
+        let p = crate::stijl::Palet::van(ui);
         egui::Area::new(egui::Id::unique("p2000-kaartlaag"))
-            .fixed_pos(rect.left_top() + egui::vec2(8.0, 32.0))
+            .fixed_pos(rect.left_top() + egui::vec2(8.0, 8.0))
             .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).inner_margin(6).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Kaart:").small());
-                        ui.selectable_value(&mut self.replay.aan, false, RichText::new("live").small());
-                        ui.selectable_value(&mut self.replay.aan, true, RichText::new("replay").small())
-                            .on_hover_text("een dag terugkijken, met de filters van de lijst");
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Grenzen:").small());
-                        for (l, naam) in Laag::ALLE {
-                            ui.selectable_value(&mut self.kaartlaag, l, RichText::new(naam).small());
+                egui::Frame::new()
+                    .fill(p.vlak.gamma_multiply(0.95))
+                    .stroke(Stroke::new(1.0, p.rand))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let label = if self.kaart_paneel_open {
+                                "▾ Kaartlagen".to_string()
+                            } else if self.replay.aan {
+                                "▸ Kaartlagen · replay".to_string()
+                            } else {
+                                format!("▸ Kaartlagen · {zonder} zonder adres")
+                            };
+                            if ui.add(egui::Button::new(RichText::new(label).small().strong()).fill(Color32::TRANSPARENT).stroke(Stroke::NONE)).clicked() {
+                                self.kaart_paneel_open = !self.kaart_paneel_open;
+                            }
+                            if !self.kaart_paneel_open {
+                                ui.separator();
+                                ui.checkbox(&mut self.masten_tonen, RichText::new(format!("▲ {}", self.masten.len())).small())
+                                    .on_hover_text("opstelpunten / masten tonen");
+                                ui.checkbox(&mut self.helis_tonen, RichText::new(format!("🚁 {}", self.helis.len())).small())
+                                    .on_hover_text("live helikopters (ADS-B)");
+                            }
+                        });
+                        if self.kaart_paneel_open {
+                            ui.add_space(4.0);
+                            if !self.replay.aan {
+                                ui.label(RichText::new(format!("{zonder} meldingen zonder adres niet op de kaart")).small().color(p.zacht));
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Kaart:").small());
+                                ui.selectable_value(&mut self.replay.aan, false, RichText::new("live").small());
+                                ui.selectable_value(&mut self.replay.aan, true, RichText::new("replay").small())
+                                    .on_hover_text("een dag terugkijken, met de filters van de lijst");
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Grenzen:").small());
+                                for (l, naam) in Laag::ALLE {
+                                    ui.selectable_value(&mut self.kaartlaag, l, RichText::new(naam).small());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.helis_tonen, RichText::new(format!("🚁 helikopters ({})", self.helis.len())).small())
+                                    .on_hover_text("live via ADS-B; traumaheli's, politie en kustwacht als ze een transponder uitzenden");
+                                ui.hyperlink_to(RichText::new("ADS-B: adsb.lol (ODbL)").small().weak(), "https://adsb.lol");
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(&mut self.warmtekaart, RichText::new("🔥 warmtekaart").small())
+                                    .on_hover_text("dichtheid van de zichtbare meldingen als gekleurde waas");
+                                ui.checkbox(&mut self.buienradar, RichText::new("🌧 buienradar").small())
+                                    .on_hover_text("neerslagradar (RainViewer) als overlay");
+                                ui.checkbox(&mut self.masten_tonen, RichText::new(format!("▲ masten ({})", self.masten.len())).small())
+                                    .on_hover_text("optionele opstelpunten uit /api/masten (C2000/P2000 staat niet in het Antenneregister)");
+                                ui.checkbox(&mut self.legenda, RichText::new("legenda").small()).on_hover_text("wat de iconen betekenen");
+                            });
+                            if self.masten_tonen && self.masten_gehaald && self.masten.is_empty() {
+                                ui.label(RichText::new("Geen mastdata geladen op de server (zie docs/ZENDERANALYSE.md).").small().weak());
+                            }
+                            if self.legenda {
+                                ui.separator();
+                                legenda(ui);
+                            }
+                            if self.replay.aan {
+                                ui.separator();
+                                self.replay.ticker(ui, discipline_kleur);
+                            }
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.helis_tonen, RichText::new(format!("🚁 helikopters ({})", self.helis.len())).small())
-                            .on_hover_text("live via ADS-B; traumaheli's, politie en kustwacht als ze een transponder uitzenden");
-                        ui.hyperlink_to(RichText::new("ADS-B: adsb.lol (ODbL)").small().weak(), "https://adsb.lol");
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.warmtekaart, RichText::new("🔥 warmtekaart").small())
-                            .on_hover_text("dichtheid van de zichtbare meldingen als gekleurde waas");
-                        ui.checkbox(&mut self.buienradar, RichText::new("🌧 buienradar").small())
-                            .on_hover_text("neerslagradar (RainViewer) als overlay");
-                        ui.checkbox(&mut self.masten_tonen, RichText::new(format!("▲ masten ({})", self.masten.len())).small())
-                            .on_hover_text("optionele opstelpunten uit /api/masten (C2000/P2000 staat niet in het Antenneregister)");
-                        ui.checkbox(&mut self.legenda, RichText::new("legenda").small()).on_hover_text("wat de iconen betekenen");
-                    });
-                    if self.masten_tonen && self.masten_gehaald && self.masten.is_empty() {
-                        ui.label(RichText::new("Geen mastdata geladen op de server (zie docs/ZENDERANALYSE.md).").small().weak());
-                    }
-                    if self.legenda {
-                        ui.separator();
-                        legenda(ui);
-                    }
-                    if self.replay.aan {
-                        ui.separator();
-                        self.replay.ticker(ui, discipline_kleur);
-                    }
-                });
             });
         if self.replay.aan {
             // Bedieningsbalk onderaan
@@ -2341,15 +2414,6 @@ impl App {
                         self.replay.bediening(ui, zonder);
                     });
                 });
-        } else {
-            ui.put(
-                egui::Rect::from_min_size(rect.left_top() + egui::vec2(8.0, 8.0), egui::vec2(260.0, 20.0)),
-                egui::Label::new(
-                    RichText::new(format!("{zonder} meldingen zonder adres niet op de kaart"))
-                        .small()
-                        .background_color(ui.visuals().extreme_bg_color),
-                ),
-            );
         }
         match klik {
             Some(KaartKlik::Melding(id)) => self.geselecteerd = Some(id),
@@ -2360,24 +2424,42 @@ impl App {
             }
             None => {}
         }
-        // Details van de geselecteerde melding
+        // Details van de geselecteerde melding (met sluitknop, soort-icoon en deel-knop).
         let gekozen = self.geselecteerd.as_ref().and_then(|id| {
             self.meldingen.iter().find(|m| &m.id == id).or_else(|| self.replay.meldingen.iter().map(|m| &m.1).find(|m| &m.id == id))
-        });
+        }).cloned();
         if let Some(m) = gekozen {
-            egui::Window::new(RichText::new(format!("{} · {}", tijd_kort(&m.tijd), m.discipline)).color(leesbaar(ui, discipline_kleur(&m.discipline))))
+            let mut open = true;
+            let mut deel_url: Option<String> = None;
+            let dkleur = discipline_kleur(&m.discipline);
+            egui::Window::new(RichText::new(format!("{} · {}", tijd_kort(&m.tijd), m.discipline)).color(leesbaar(ui, dkleur)))
                 .id(egui::Id::unique("p2000-melding"))
+                .open(&mut open)
                 .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 8.0))
                 .collapsible(false)
                 .resizable(false)
-                .default_width(320.0)
+                .default_width(330.0)
                 .show(ui.ctx(), |ui| {
-                    ui.label(&m.tekst);
+                    ui.horizontal_wrapped(|ui| {
+                        badge(ui, &m.discipline, dkleur);
+                        if m.prio != Prio::Unknown {
+                            badge(ui, m.prio.as_str(), prio_kleur(m.prio));
+                        }
+                        if let Some(i) = &m.incident {
+                            crate::iconen::klein(ui, Some(i), dkleur, 15.0);
+                            ui.label(RichText::new(p2000_model::incident::soort_naam(i)).small().strong().color(amber(ui)));
+                        }
+                    });
+                    ui.add_space(3.0);
+                    meldingtekst(ui, &m.tekst, 13.5);
+                    if let Some(w) = &m.weer {
+                        ui.label(RichText::new(format!("🌦 {}", w.kort())).small().color(p.zacht));
+                    }
                     for e in &m.eenheden {
                         ui.label(RichText::new(format!("▸ {}", e.kort())).small());
                     }
                     if m.incident.as_deref() == Some("traumaheli") {
-                        let dichtst = geo::positie(m, &self.geo).and_then(|d| {
+                        let dichtst = geo::positie(&m, &self.geo).and_then(|d| {
                             self.helis
                                 .iter()
                                 .map(|h| (km(d.y(), d.x(), h.lat, h.lon), h))
@@ -2390,9 +2472,21 @@ impl App {
                     }
                     let kaal: Vec<String> = m.capcodes.iter().filter(|c| !m.eenheden.iter().any(|e| e.capcode == **c)).map(|c| format!("{c:07}")).collect();
                     if !kaal.is_empty() {
-                        ui.label(RichText::new(kaal.join(" ")).small().weak());
+                        ui.label(RichText::new(kaal.join(" ")).small().color(p.zacht));
+                    }
+                    ui.add_space(4.0);
+                    if ui.small_button("Deel link").on_hover_text("kopieer deelbare link met kaartpreview").clicked() {
+                        deel_url = Some(format!("{}/melding/{}", self.basis, m.id));
                     }
                 });
+            if let Some(url) = deel_url {
+                deel_link(ui.ctx(), &url);
+                let nu = ui.input(|i| i.time);
+                self.toasts.push(crate::stijl::Toast::info("Link gekopieerd — plak 'm in WhatsApp", nu));
+            }
+            if !open {
+                self.geselecteerd = None;
+            }
         }
     }
 
@@ -2618,7 +2712,7 @@ impl App {
                                 ui.label(RichText::new(p2000_model::incident::soort_naam(i)).small().strong().color(amber(ui)));
                             }
                         });
-                        ui.label(RichText::new(&m.tekst).size(14.0));
+                        meldingtekst(ui, &m.tekst, 14.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
                             ui.label(RichText::new(format!("{} eenheden", z.capcodes_n)).small().weak())
@@ -3112,6 +3206,7 @@ impl eframe::App for App {
         eframe::set_value(storage, "buurt_straal_km", &self.buurt_straal_km);
         eframe::set_value(storage, "scanner_spreek", &self.scanner_spreek);
         eframe::set_value(storage, "warmtekaart", &self.warmtekaart);
+        eframe::set_value(storage, "kaart_paneel_open", &self.kaart_paneel_open);
         eframe::set_value(storage, "buienradar", &self.buienradar);
         eframe::set_value(storage, "wallboard_feeds", &self.wallboard_feeds);
         eframe::set_value(storage, "wallboard_ticker_sec", &self.wallboard_ticker_sec);
