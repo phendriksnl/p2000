@@ -10,6 +10,20 @@ cargo build --release -p p2000-ui --target wasm32-unknown-unknown
 rm -rf dist/web && mkdir -p dist/web
 wasm-bindgen --target web --no-typescript --out-dir dist/web \
   target/wasm32-unknown-unknown/release/p2000-ui.wasm
+# Kleiner en vooraf gecomprimeerd (als binaryen en brotli op PATH staan): wasm-opt -Oz 12,5 -> 9,3 MB (minder te
+# compileren op een telefoon), brotli 2,7 MB over de lijn; p2000-web levert de .br als de browser br accepteert.
+W=dist/web/p2000-ui_bg.wasm
+if command -v wasm-opt >/dev/null; then
+  wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
+    --enable-reference-types --enable-multivalue "$W" -o "$W.opt" && mv "$W.opt" "$W"
+else
+  echo "let op: geen wasm-opt (nix shell nixpkgs#binaryen), wasm blijft groter" >&2
+fi
+if command -v brotli >/dev/null; then
+  brotli -q 11 -f -o "$W.br" "$W"
+else
+  echo "let op: geen brotli, geen vooraf gecomprimeerde wasm" >&2
+fi
 cp crates/p2000-ui/web/index.html crates/p2000-ui/web/manifest.json crates/p2000-ui/web/sw.js \
    crates/p2000-ui/web/icon.svg crates/p2000-ui/web/icon-192.png crates/p2000-ui/web/icon-512.png \
    crates/p2000-ui/web/apple-touch-icon.png crates/p2000-ui/web/android.html dist/web/

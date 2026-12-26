@@ -8,6 +8,8 @@
 //!   node     laatste status per P2000-node, record-sleutel = nodenaam.
 //! De frontend krijgt wijzigingen via live queries op beide tabellen (zie `live`).
 
+use std::collections::HashMap;
+
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use futures_util::StreamExt;
@@ -530,51 +532,128 @@ pub async fn nodes(db: &Db) -> Result<Vec<NodeStatus>> {
     rows.into_iter().map(naar_node).collect()
 }
 
-pub async fn stats(db: &Db, uren: u32) -> Result<Stats> {
+/// Tellingen van één klokuur (UTC), de bouwsteen van `/api/stats`.
+#[derive(Default, Clone)]
+struct Uur {
+    totaal: u64,
+    discipline: HashMap<String, u64>,
+    prio: HashMap<String, u64>,
+    /// Zonder testoproepen (zoals de grafieken per regio, soort en dag×uur).
+    regio: HashMap<String, u64>,
+    incident: HashMap<String, u64>,
+    zonder_test: u64,
+}
+
+/// Cache van `Uur` per uurnummer (unix-tijd / 3600). Eén telling over 31 dagen las elke keer ~107k meldingen per
+/// GROUP BY (6x, ~115 s, dec 2026); nu leest alleen een ontbrekend of verlopen uur de meldingen, één keer voor alle
+/// tellingen. De laatste uren verlopen na een minuut (samenvoegen, bundelen), oudere na een dag (latere plaatsbepaling
+/// kan de regio nog veranderen), maximaal `MAX_VERLOPEN` per opvraging zodat niemand lang wacht.
+#[derive(Default)]
+pub struct StatsCache(tokio::sync::Mutex<HashMap<i64, (Uur, std::time::Instant)>>);
+
+const MAX_VERLOPEN: usize = 48;
+
+pub async fn stats(db: &Db, cache: &StatsCache, uren: u32) -> Result<Stats> {
+    use std::time::Duration as D;
     let uren = uren.clamp(1, 24 * 31);
-    let mut res = db
-        .query(
-            "LET $van = time::now() - <duration>$d;
-             SELECT discipline AS sleutel, count() AS aantal FROM melding WHERE tijd > $van GROUP BY sleutel;
-             SELECT prio AS sleutel, count() AS aantal FROM melding WHERE tijd > $van GROUP BY sleutel;
-             SELECT time::format(tijd, '%Y-%m-%dT%H') AS sleutel, count() AS aantal FROM melding
-               WHERE tijd > $van GROUP BY sleutel ORDER BY sleutel;
-             SELECT <string>regio AS sleutel, count() AS aantal FROM melding
-               WHERE tijd > $van AND regio != NONE AND test != true GROUP BY sleutel;
-             SELECT incident AS sleutel, count() AS aantal FROM melding
-               WHERE tijd > $van AND incident != NONE AND test != true GROUP BY sleutel;
-             SELECT time::format(tijd, '%u') AS dag, time::format(tijd, '%H') AS uur, count() AS aantal FROM melding
-               WHERE tijd > $van AND test != true GROUP BY dag, uur;",
-        )
-        .bind(("d", format!("{uren}h")))
-        .await?;
-    let tel = |v: Vec<Value>| -> Vec<Telling> { v.into_iter().filter_map(|t| serde_json::from_value(t).ok()).collect() };
-    let mut per_discipline = tel(res.take(1)?);
-    per_discipline.sort_by(|a, b| b.aantal.cmp(&a.aantal));
-    let per_prio = tel(res.take(2)?);
-    let per_uur = tel(res.take(3)?);
-    let mut per_regio = tel(res.take(4)?);
-    per_regio.sort_by(|a, b| b.aantal.cmp(&a.aantal));
-    let mut per_incident = tel(res.take(5)?);
-    per_incident.sort_by(|a, b| b.aantal.cmp(&a.aantal));
-    // Heatmap dag×uur: dag '%u' = 1(ma)…7(zo), uur '00'…'23' → index (dag-1)*24 + uur.
-    let mut per_dag_uur = vec![0u32; 168];
-    for rij in res.take::<Vec<Value>>(6)? {
-        let dag: usize = rij["dag"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let uur: usize = rij["uur"].as_str().and_then(|s| s.parse().ok()).unwrap_or(99);
-        let aantal = rij["aantal"].as_u64().unwrap_or(0) as u32;
-        if (1..=7).contains(&dag) && uur < 24 {
-            per_dag_uur[(dag - 1) * 24 + uur] = aantal;
+    let nu = Utc::now().timestamp().div_euclid(3600);
+    let eerste = nu - uren as i64 + 1;
+    let mut c = cache.0.lock().await;
+    c.retain(|h, _| *h > nu - 24 * 32);
+    let mut verlopen = 0;
+    let nodig: Vec<i64> = (eerste..=nu)
+        .filter(|h| match c.get(h) {
+            None => true,
+            Some((_, t)) if *h >= nu - 2 => t.elapsed() > D::from_secs(60),
+            Some((_, t)) => {
+                t.elapsed() > D::from_secs(24 * 3600) && {
+                    verlopen += 1;
+                    verlopen <= MAX_VERLOPEN
+                }
+            }
+        })
+        .collect();
+    // Aaneengesloten reeksen uren: één query per reeks
+    let mut reeksen: Vec<(i64, i64)> = Vec::new();
+    for h in nodig {
+        match reeksen.last_mut() {
+            Some(r) if r.1 + 1 == h => r.1 = h,
+            _ => reeksen.push((h, h)),
         }
     }
+    for (a, b) in reeksen {
+        let van = DateTime::from_timestamp(a * 3600, 0).ok_or_else(|| anyhow!("tijd {a}"))?;
+        let tot = DateTime::from_timestamp((b + 1) * 3600, 0).ok_or_else(|| anyhow!("tijd {b}"))?;
+        // Als datetime binden (zie `ingest`), anders geen index op `tijd`
+        let rijen: Vec<Value> = db
+            .query("SELECT time::unix(tijd) AS t, discipline, prio, regio, incident, test FROM melding WHERE tijd >= $van AND tijd < $tot")
+            .bind(("van", van))
+            .bind(("tot", tot))
+            .await?
+            .take(0)?;
+        let mut uren: HashMap<i64, Uur> = (a..=b).map(|h| (h, Uur::default())).collect();
+        for r in &rijen {
+            let Some(u) = r["t"].as_i64().and_then(|t| uren.get_mut(&t.div_euclid(3600))) else { continue };
+            u.totaal += 1;
+            let tel = |m: &mut HashMap<String, u64>, k: &str| *m.entry(k.to_string()).or_default() += 1;
+            if let Some(d) = r["discipline"].as_str() {
+                tel(&mut u.discipline, d);
+            }
+            if let Some(p) = r["prio"].as_str() {
+                tel(&mut u.prio, p);
+            }
+            if r["test"].as_bool() == Some(true) {
+                continue;
+            }
+            u.zonder_test += 1;
+            match &r["regio"] {
+                Value::Number(n) => tel(&mut u.regio, &n.to_string()),
+                Value::String(s) => tel(&mut u.regio, s),
+                _ => {}
+            }
+            if let Some(i) = r["incident"].as_str() {
+                tel(&mut u.incident, i);
+            }
+        }
+        let t = std::time::Instant::now();
+        c.extend(uren.into_iter().map(|(h, u)| (h, (u, t))));
+    }
+    // Optellen
+    let mut som = Uur::default();
+    let mut per_uur = Vec::new();
+    let mut per_dag_uur = vec![0u32; 168];
+    for h in eerste..=nu {
+        let Some((u, _)) = c.get(&h) else { continue };
+        let begin = DateTime::from_timestamp(h * 3600, 0).unwrap_or_default();
+        if u.totaal > 0 {
+            per_uur.push(Telling { sleutel: begin.format("%Y-%m-%dT%H").to_string(), aantal: u.totaal });
+        }
+        use chrono::{Datelike, Timelike};
+        per_dag_uur[begin.weekday().num_days_from_monday() as usize * 24 + begin.hour() as usize] += u.zonder_test as u32;
+        som.totaal += u.totaal;
+        for (doel, bron) in [(&mut som.discipline, &u.discipline), (&mut som.prio, &u.prio), (&mut som.regio, &u.regio), (&mut som.incident, &u.incident)] {
+            for (k, n) in bron {
+                *doel.entry(k.clone()).or_default() += n;
+            }
+        }
+    }
+    drop(c);
+    // Meeste eerst (prio: op sleutel)
+    let lijst = |m: HashMap<String, u64>| {
+        let mut v: Vec<Telling> = m.into_iter().map(|(sleutel, aantal)| Telling { sleutel, aantal }).collect();
+        v.sort_by(|a, b| b.aantal.cmp(&a.aantal).then_with(|| a.sleutel.cmp(&b.sleutel)));
+        v
+    };
+    let mut per_prio = lijst(som.prio);
+    per_prio.sort_by(|a, b| a.sleutel.cmp(&b.sleutel));
     Ok(Stats {
         uren,
-        totaal: per_discipline.iter().map(|t| t.aantal).sum(),
-        per_discipline,
+        totaal: som.totaal,
+        per_discipline: lijst(som.discipline),
         per_prio,
         per_uur,
-        per_regio,
-        per_incident,
+        per_regio: lijst(som.regio),
+        per_incident: lijst(som.incident),
         per_dag_uur,
     })
 }
@@ -872,7 +951,7 @@ mod tests {
         }
         assert_eq!(acties, ["Nieuw", "Bijgewerkt", "Nieuw", "node core"]);
 
-        let s = stats(&db, 24 * 31).await;
+        let s = stats(&db, &StatsCache::default(), 24 * 31).await;
         // tijd van de testberichten kan buiten het venster vallen; alleen de vorm controleren
         assert!(s.is_ok(), "{s:?}");
 
@@ -937,8 +1016,11 @@ mod tests {
         let m = meldingen(&db, &Filter { zoek: Some("liftopsluiting stationsstraat".into()), ..Default::default() }).await?.remove(0);
         let w = m.weer.expect("weer");
         assert!((-30.0..45.0).contains(&w.temp) && w.wind_kmh >= 0.0, "{w:?}");
-        let s = stats(&db, 24 * 365).await?;
+        let s = stats(&db, &StatsCache::default(), 24 * 365).await?;
         assert!(s.per_regio.iter().any(|t| t.sleutel == "2" && t.aantal >= 1), "{:?}", s.per_regio);
+        assert_eq!(s.per_uur.iter().map(|t| t.aantal).sum::<u64>(), s.totaal);
+        assert_eq!(s.per_discipline.iter().map(|t| t.aantal).sum::<u64>(), s.totaal);
+        assert!(s.per_dag_uur.iter().sum::<u32>() >= 1 && s.per_incident.iter().any(|t| t.sleutel == "liftopsluiting"), "{s:?}");
         // Verminkte kopie eerst, daarna de schone en een afgekapte: één melding met de schone tekst
         let schoon = "P 1 123456 Letsel Kerkstraat Ergens";
         ingest(&db, &bericht("core", "2026-10-30T11:00:00+01:00", "P 1 123456 Let? Kerkstraat Ergens", vec![404040], -100.0)).await?;

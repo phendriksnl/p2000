@@ -97,6 +97,7 @@ struct State {
     helis: std::sync::Arc<std::sync::Mutex<Vec<p2000_model::api::Heli>>>,
     vapid: Option<push::Vapid>,
     fcm: Option<std::sync::Arc<fcm::Fcm>>,
+    stats: Arc<db::StatsCache>,
 }
 
 /// De alleen-lezen gebruiker, voor query's van bezoekers.
@@ -137,6 +138,26 @@ struct TabelQuery {
 fn fout(e: anyhow::Error) -> actix_web::Error {
     warn!("api: {e:#}");
     actix_web::error::ErrorInternalServerError(e.to_string())
+}
+
+/// De frontend-wasm, vooraf met brotli gecomprimeerd door `scripts/build-web.sh` (2,7 MB in plaats van 9-12 MB, en
+/// geen compressie per aanvraag). Zonder `br` in Accept-Encoding of zonder `.br`-bestand het bestand zelf.
+async fn wasm(req: HttpRequest, dir: PathBuf) -> actix_web::Result<HttpResponse> {
+    use actix_web::http::header::{self, ContentEncoding, HeaderValue};
+    let wil_br = req
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|e| e.split(';').next().map(str::trim) == Some("br")));
+    let br = dir.join("p2000-ui_bg.wasm.br");
+    let f = if wil_br && br.exists() {
+        actix_files::NamedFile::open_async(&br).await?.set_content_encoding(ContentEncoding::Brotli)
+    } else {
+        actix_files::NamedFile::open_async(dir.join("p2000-ui_bg.wasm")).await?
+    };
+    let mut res = f.set_content_type("application/wasm".parse().expect("mime")).into_response(&req);
+    res.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    Ok(res)
 }
 
 #[get("/meldingen")]
@@ -298,7 +319,7 @@ async fn api_nodes(st: web::Data<State>) -> actix_web::Result<impl Responder> {
 
 #[get("/stats")]
 async fn api_stats(st: web::Data<State>, q: web::Query<StatsQuery>) -> actix_web::Result<impl Responder> {
-    Ok(web::Json(db::stats(&st.db, q.uren.unwrap_or(24)).await.map_err(fout)?))
+    Ok(web::Json(db::stats(&st.db, &st.stats, q.uren.unwrap_or(24)).await.map_err(fout)?))
 }
 
 #[get("/push/sleutel")]
@@ -797,7 +818,19 @@ async fn main() -> Result<()> {
 
     let helis = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     tokio::spawn(helis::volgen(helis.clone(), live_tx.clone()));
-    let state = web::Data::new(State { db, lezer, live: live_tx, helis, vapid, fcm });
+    // Statistiek over 31 dagen alvast in de cache (eerste keer ~20 s), zodat de eerste bezoeker niet wacht
+    let stats = Arc::new(db::StatsCache::default());
+    {
+        let (db, stats) = (db.clone(), stats.clone());
+        tokio::spawn(async move {
+            let t = std::time::Instant::now();
+            match db::stats(&db, &stats, 24 * 31).await {
+                Ok(s) => info!("statistiek: {} meldingen over 31 dagen in de cache ({:.1} s)", s.totaal, t.elapsed().as_secs_f32()),
+                Err(e) => warn!("statistiek vooraf: {e:#}"),
+            }
+        });
+    }
+    let state = web::Data::new(State { db, lezer, live: live_tx, helis, vapid, fcm, stats });
     let static_dir = args.static_dir.clone();
     if !static_dir.join("index.html").exists() {
         warn!("geen frontend in {} (index.html ontbreekt)", static_dir.display());
@@ -814,6 +847,10 @@ async fn main() -> Result<()> {
             .service(deel_incident_kaart)
             .service(deel_melding)
             .service(deel_incident)
+            .route("/p2000-ui_bg.wasm", web::get().to({
+                let d = static_dir.clone();
+                move |req: HttpRequest| wasm(req, d.clone())
+            }))
             .service(actix_files::Files::new("/", &static_dir).index_file("index.html"))
     })
     // De CoreMP135 heeft één core; twee workers is ruim voldoende
@@ -824,4 +861,30 @@ async fn main() -> Result<()> {
 
     let _ = session.close().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod wasm_tests {
+    use actix_web::{test, web, App, HttpRequest};
+
+    #[actix_web::test]
+    async fn wasm_met_en_zonder_brotli() {
+        let d = std::env::temp_dir().join(format!("p2000-wasm-test-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("p2000-ui_bg.wasm"), b"plat").unwrap();
+        std::fs::write(d.join("p2000-ui_bg.wasm.br"), b"br").unwrap();
+        let app = test::init_service(App::new().route("/p2000-ui_bg.wasm", web::get().to({
+            let d = d.clone();
+            move |req: HttpRequest| super::wasm(req, d.clone())
+        })))
+        .await;
+        for (ae, lijf, enc) in [("gzip, deflate, br, zstd", "br", Some("br")), ("gzip", "plat", None), ("brotli", "plat", None)] {
+            let req = test::TestRequest::get().uri("/p2000-ui_bg.wasm").insert_header(("accept-encoding", ae)).to_request();
+            let res = test::call_service(&app, req).await;
+            assert_eq!(res.headers().get("content-encoding").map(|v| v.to_str().unwrap().to_string()).as_deref(), enc, "{ae}");
+            assert_eq!(res.headers().get("content-type").unwrap(), "application/wasm");
+            assert_eq!(test::read_body(res).await, lijf.as_bytes(), "{ae}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }
