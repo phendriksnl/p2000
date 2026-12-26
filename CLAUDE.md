@@ -49,8 +49,8 @@ Overzicht: `README.md`; details in `docs/`.
 | `src/` | service `p2000coremp135`: `main.rs` (args, seriële thread, Zenoh), `decoder.rs` (parser + tests), `display.rs`/`fb.rs` (LCD, preview-test), `touch.rs`/`sysstatus.rs` (statuspagina), `ups.rs` (NUT), `homeassistant.rs` |
 | `examples/p2000_sub.rs` | Zenoh-testclient om mee te kijken |
 | `crates/p2000-model` | gedeelde typen: meldingen, regio's, grenzen, soort incident, zoeken (`zoek.rs`), Query Builder (`vraag.rs`) |
-| `crates/p2000-web` | actix-server: `db.rs` (SurrealDB), verrijking (`capcodes`, `geo`, `helis`), `push.rs` (RFC 8291), `fcm.rs`, `deel.rs`, `feed.rs`, `webhook.rs` |
-| `crates/p2000-ui` | egui-frontend: `src/` (app, `stijl.rs`, kaartlagen, `iconen.rs` + atlas, tabel, builder, replay), `iconen/` (SVG-bronnen, `scripts/iconen.sh`), `web/` (PWA-bestanden, `sw.js`, `android.html`), `android/` (Gradle + Kotlin, FCM) |
+| `crates/p2000-web` | actix-server: `db.rs` (SurrealDB, `StatsCache`, trigram-FTS), verrijking (`capcodes`, `geo`, `helis`), `extern_data.rs` (`/api/verkeer`, `/api/waarschuwingen`), `push.rs` (RFC 8291), `fcm.rs`, `deel.rs`, `feed.rs`, `webhook.rs` |
+| `crates/p2000-ui` | egui-frontend: `src/` (app, `stijl.rs`, `wind.rs`, `lagen.rs`, kaartlagen, `iconen.rs` + atlas, tabel, builder, replay), `build.rs` (`P2000_VERSIE`), `iconen/` (56 SVG-bronnen, `scripts/iconen.sh`), `web/` (`site.html` op `/`, `index.html` op `/app/`, `sw.js`, `android.html`), `android/` (Gradle + Kotlin, FCM) |
 | `crates/flex`, `crates/flex-decoder` | eigen FLEX-decoder: protocol/BCH(1- en 2-bit)/framelaag (`flex::frame`)/multimon-parser/ontdubbelen + binary (`--invoer cs16\|cu8\|json`, feature `zenoh`); zie `crates/flex-decoder/README.md` |
 | `crates/flex-dsp` | DSP zonder afhankelijkheden (RTL-SDR-IQ → basisband 25,6 kS/s + FM-audio, symboolklok `framesync`) en bin `flex-opname` (doorlopende opnames, dienst `p2000-sdr`) |
 | `docs/` | `DECODER.md` (topics, MQTT, HA, UPS), `P2000-WEB.md` (webapp, API, valkuilen SurrealDB 3), `flex-decoder/` (ONTWERP, BOUWPLAN, OPNAMES, ML-DEMODULATOR), `ANTENNE-GROUNDPLANE.md` |
