@@ -5,6 +5,8 @@ via de Overpass API (ODbL, © OpenStreetMap-bijdragers).
 Schrijft compacte lijsten (alleen punten binnen Nederland, met naam en coördinaten):
   crates/p2000-web/src/kazernes.json      -> [[lat, lon, naam], ...]
   crates/p2000-web/src/ziekenhuizen.json  -> [[lat, lon, naam, seh_bool], ...]
+  crates/p2000-web/src/politie.json       -> [[lat, lon, naam], ...]
+  crates/p2000-web/src/redding.json       -> [[lat, lon, naam], ...]
 
 Gebruik: python3 -I scripts/osm-hulpdiensten.py
 """
@@ -42,14 +44,16 @@ def main():
     (
       nwr["amenity"="fire_station"](area.nl);
       nwr["amenity"="hospital"](area.nl);
+      nwr["amenity"="police"](area.nl);
+      nwr["amenity"="rescue_station"](area.nl);
+      nwr["emergency"="marine_rescue"](area.nl);
+      nwr["seamark:type"="rescue_station"](area.nl);
     );
     out center tags;
     """
     els = overpass(q)
-    kazernes = []
-    ziekenhuizen = []
-    gezien_k = set()
-    gezien_z = set()
+    kazernes, ziekenhuizen, politie, redding = [], [], [], []
+    gezien_k, gezien_z, gezien_p, gezien_r = set(), set(), set(), set()
     for el in els:
         p = punt(el)
         if not p:
@@ -62,26 +66,40 @@ def main():
         soort = tags.get("amenity")
         sleutel = (naam.lower(), round(lat, 3), round(lon, 3))
         if soort == "fire_station":
-            if sleutel in gezien_k:
-                continue
-            gezien_k.add(sleutel)
-            kazernes.append([lat, lon, naam or "Brandweerkazerne"])
+            if sleutel not in gezien_k:
+                gezien_k.add(sleutel)
+                kazernes.append([lat, lon, naam or "Brandweerkazerne"])
         elif soort == "hospital":
-            if sleutel in gezien_z:
-                continue
-            gezien_z.add(sleutel)
-            seh = tags.get("emergency", "").lower() in ("yes", "designated")
-            ziekenhuizen.append([lat, lon, naam or "Ziekenhuis", seh])
+            if sleutel not in gezien_z:
+                gezien_z.add(sleutel)
+                seh = tags.get("emergency", "").lower() in ("yes", "designated")
+                ziekenhuizen.append([lat, lon, naam or "Ziekenhuis", seh])
+        elif soort == "police":
+            if sleutel not in gezien_p:
+                gezien_p.add(sleutel)
+                politie.append([lat, lon, naam or "Politiebureau"])
+        elif (
+            soort == "rescue_station"
+            or tags.get("emergency") == "marine_rescue"
+            or tags.get("seamark:type") == "rescue_station"
+        ):
+            if sleutel not in gezien_r:
+                gezien_r.add(sleutel)
+                redding.append([lat, lon, naam or "Reddingsstation"])
 
-    kazernes.sort(key=lambda x: (x[2], x[0], x[1]))
-    ziekenhuizen.sort(key=lambda x: (x[2], x[0], x[1]))
+    for lst in (kazernes, ziekenhuizen, politie, redding):
+        lst.sort(key=lambda x: (x[2], x[0], x[1]))
 
     pk = WORTEL / "crates/p2000-web/src/kazernes.json"
     pz = WORTEL / "crates/p2000-web/src/ziekenhuizen.json"
-    pk.write_text(json.dumps(kazernes, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    pz.write_text(json.dumps(ziekenhuizen, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    pp = WORTEL / "crates/p2000-web/src/politie.json"
+    pr = WORTEL / "crates/p2000-web/src/redding.json"
+    for pad, data in ((pk, kazernes), (pz, ziekenhuizen), (pp, politie), (pr, redding)):
+        pad.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"kazernes:     {len(kazernes)} -> {pk}")
     print(f"ziekenhuizen: {len(ziekenhuizen)} ({sum(1 for z in ziekenhuizen if z[3])} met SEH) -> {pz}")
+    print(f"politie:      {len(politie)} -> {pp}")
+    print(f"redding:      {len(redding)} -> {pr}")
 
 
 if __name__ == "__main__":
