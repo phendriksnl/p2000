@@ -53,7 +53,7 @@ def haal(url, sleutel, pauze):
 def capcode(c):
     """Capcode-object (of string/getal) -> int; None als er geen te vinden is."""
     if isinstance(c, dict):
-        for k in ("capcode", "code", "value", "number"):
+        for k in ("capcode", "id", "code", "value", "number"):
             if k in c and c[k] is not None:
                 return capcode(c[k])
         return None
@@ -61,13 +61,20 @@ def capcode(c):
     return int(m.group(1)) if m else None
 
 
+def flex_kop(m):
+    """`FLEX|datum|1600/2/K/A|07.071|capcodes|ALN|tekst` -> velden, of None."""
+    f = m.get("flex_message") or ""
+    v = f.split("|", 6)
+    return v if f.startswith("FLEX|") and len(v) == 7 else None
+
+
 def tekst(m, keuze):
-    """Meldtekst. `flex`: flex_message (zonder FLEX|…-kop als die erin staat), anders message."""
-    t = m.get("message") or ""
-    if keuze == "flex" and m.get("flex_message"):
-        f = m["flex_message"]
-        t = f.split("|")[-1] if f.startswith("FLEX|") else f
-    return t.strip()
+    """Meldtekst. `flex` (standaard): de ruwe tekst uit flex_message, gelijk aan wat onze ontvangers zien (gemeten:
+    100/100). `message` is de door Dashpatch bewerkte tekst en wijkt meestal af."""
+    v = flex_kop(m)
+    if keuze == "flex" and v:
+        return v[6].strip()
+    return (m.get("message") or "").strip()
 
 
 def utc(s):
@@ -79,13 +86,23 @@ def utc(s):
 
 def regel(m, node, keuze):
     caps = [c for c in (capcode(x) for x in m.get("capcodes") or []) if c is not None]
-    return {
+    v = flex_kop(m)
+    extra = {}
+    if v:
+        modus = v[2].split("/")
+        cf = re.fullmatch(r"(\d+)\.(\d+)", v[3])
+        if cf:
+            extra.update(cycle=int(cf.group(1)), frame=int(cf.group(2)))
+        if len(modus) >= 3:
+            extra["frag"] = modus[2]
+        extra["type"] = v[5]
+    return extra | {
         "v": 1,
         "node": node,
         "received_at": utc(m["received_at"]).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "msg": tekst(m, keuze),
         "capcodes": caps,
-        "type": "ALN",
+        "type": extra.get("type", "ALN"),
         "bron": "Dashpatch (dashpatch.pijlwagen.dev)",
         "bron_id": m.get("id"),
     }
@@ -103,7 +120,7 @@ def main():
     a.add_argument("--van", required=True, help="eerste dag (UTC, JJJJ-MM-DD)")
     a.add_argument("--tot", required=True, help="laatste dag (UTC, inclusief)")
     a.add_argument("--node", default="dashpatch.pijlwagen.dev")
-    a.add_argument("--tekst", choices=["message", "flex"], default="message", help="welk tekstveld (standaard message)")
+    a.add_argument("--tekst", choices=["message", "flex"], default="flex", help="welk tekstveld (standaard flex: ruwe tekst)")
     a.add_argument("--pauze", type=float, default=1.1, help="seconden tussen verzoeken (limiet 60/min)")
     a.add_argument("--droog", action="store_true", help="alleen eerste pagina: velden en aantallen tonen")
     o = a.parse_args()
