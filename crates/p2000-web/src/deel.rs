@@ -207,7 +207,7 @@ pub fn pagina_melding(m: &Melding, base: &str) -> String {
             h.push_str(&format!("<a class=\"knop sec\" href=\"{base}/incident/{}\">🔗 Heel het incident ({} meldingen)</a>", esc(b), m.bundel_n.unwrap_or(0)));
         }
     }
-    h.push_str(&format!("<a class=\"knop\" href=\"{base}/#melding={}\">Open in de kaart →</a>", esc(&m.id)));
+    h.push_str(&format!("<a class=\"knop\" href=\"{base}/app/#melding={}\">Open in de kaart →</a>", esc(&m.id)));
     h.push_str(&format!("<a class=\"knop sec\" href=\"{base}/\">Alle live meldingen</a>"));
     h.push_str(voet());
     h
@@ -236,7 +236,7 @@ pub fn pagina_incident(id: &str, meldingen: &[Melding], base: &str) -> String {
     for m in gesorteerd {
         h.push_str(&melding_blok(m));
     }
-    h.push_str(&format!("<a class=\"knop\" href=\"{base}/#incident={id}\">Open in de kaart →</a>"));
+    h.push_str(&format!("<a class=\"knop\" href=\"{base}/app/#incident={id}\">Open in de kaart →</a>"));
     h.push_str(&format!("<a class=\"knop sec\" href=\"{base}/\">Alle live meldingen</a>"));
     h.push_str(voet());
     h
