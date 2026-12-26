@@ -77,4 +77,6 @@ Werk fase voor fase. Vink af en noteer in het logboek onderaan.
 - 2026-12-26 (later): eigen framelaag (`flex::frame`) en symboolklok (`flex_dsp::framesync`); `flex-decoder --invoer
   cs16|cu8`. Op de eerste opnames alle woorden BCH-goed en 175 van 176 multimon-meldingen gelijk, plus meldingen
   die multimon-ng mist. Live naast multimon-ng op beide SDR-hosts (`meldingen-eigen/`) en via Zenoh naar p2000-web,
-  dat ze samenvoegt met de T-Echo (eerste uur: 125 van 135 T-Echo-meldingen ook via SDR, 117 extra meldingen).
+  dat ze samenvoegt met de T-Echo (tweede host draait met gain 19,7 i.v.m. 9,5 % oversturing bij 40; eerste
+  vergelijking over 4 min: beide SDR's 14 meldingen tegen 8 voor de T-Echo; eerste uur na naspelen: 125 van 135
+  T-Echo-meldingen ook via SDR, 117 extra meldingen).

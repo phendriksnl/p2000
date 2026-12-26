@@ -27,11 +27,11 @@ Persoonlijk project, afgestemd op de eigen hardware; geen product en geen onders
 
 **Webapp (`p2000-web` + `p2000-ui`)**
 - live-lijst met filters op discipline, prio, veiligheidsregio, soort incident en tekst (EN/OF/NIET);
-- kaart (PDOK) met regio's/provincies, posten, helikopters (ADS-B), replay van een dag, warmtekaart;
+- kaart (PDOK) met iconen per soort incident, clusters per discipline, regio's/provincies, posten, helikopters (ADS-B), replay van een dag, warmtekaart;
 - tabbladen of vrije vensters (`#vensters,tabel,kaart`), tabel als live query, Query Builder en vrije SurrealQL
-  (alleen lezen), statistiek;
+  (alleen lezen), statistiek (per klokuur gecachet);
 - REST-API, WebSocket, SSE en RSS; deelbare links met OpenGraph-voorvertoning en kaartje;
-- PWA met Web Push (puur Rust, RFC 8291), plus een native Android-app uit dezelfde egui-code.
+- PWA met Web Push (puur Rust, RFC 8291), plus een native Android-app (Android 7.0+, download op `/android.html`) uit dezelfde egui-code.
 
 ![Vensterweergave met tabel en kaart](docs/img/p2000-vensters.jpg)
 
@@ -66,8 +66,8 @@ flowchart LR
 | `crates/p2000-model` | gedeelde typen en logica (meldingen, regio's, grenzen, soort incident, zoeken, Query Builder); compileert ook naar WASM en wordt gebruikt door [ledblok](https://github.com/phendriksnl/ledblok) en [ditisnl](https://github.com/phendriksnl/ditisnl) |
 | `crates/p2000-web` | actix-server: opslag in SurrealDB, verrijking, API, WebSocket, push, deelpagina's |
 | `crates/p2000-ui` | egui-frontend (WASM/PWA in `web/`, Android-app in `android/`) |
-| `crates/flex`, `crates/flex-decoder` | eigen FLEX-decoder in opbouw (RTL-SDR → JSON op `p2000/<node>/msg`); nu nog multimon-ng → JSON, zie [crates/flex-decoder](crates/flex-decoder/README.md) |
-| `scripts/` | bouwen, uitrollen en gegevens verversen (capcodes, posten, grenzen, regio's) |
+| `crates/flex`, `crates/flex-dsp`, `crates/flex-decoder` | eigen FLEX-decoder (RTL-SDR-IQ → symboolklok → FLEX-framelaag → JSON op `p2000/<node>/msg` via Zenoh), plus `flex-opname` en `multimon-ng`-referentie, zie [crates/flex-decoder](crates/flex-decoder/README.md) |
+| `scripts/` | bouwen, uitrollen, iconen, gegevens verversen (capcodes, posten, grenzen, regio's), regeltoetsing (`llm/`) en archiefherstel (`extern/`) |
 | `deploy/` | systemd-units, udev-regel, `zenohd.json5`, NUT-config, firewall vriendennetwerk, voorbeeldinstellingen |
 | `nix/android-sdk.nix` | Android-SDK voor `scripts/build-android.sh` |
 | `docs/` | documentatie en LCD-voorbeelden |
@@ -101,7 +101,8 @@ scripts/deploy-p2000.sh root@<webserver>                                        
 `scripts/build-web.sh` zonder `--alleen-ui` bouwt ook `p2000-web` voor de CoreMP135 (armv7).
 
 **Android-app**: `scripts/build-android.sh` (cargo-ndk + Gradle, vereist de SDK uit `nix/android-sdk.nix` en een
-eigen `google-services.json`; zie de kop van het script).
+eigen `google-services.json`; zie de kop van het script). `scripts/deploy-p2000.sh` biedt een gebouwde APK aan op
+`https://p2000.barfu.nl/android.html` (Android 7.0+, niet in de SW-cache).
 
 ## Documentatie
 

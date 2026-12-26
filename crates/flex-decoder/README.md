@@ -5,10 +5,13 @@ JSON → Zenoh (en optioneel AMQP/RabbitMQ). Zonder `rtl_fm | multimon-ng | scri
 Twee crates: [`flex`](../flex) (protocol, BCH(31,21), multimon-ng-parser, ontdubbelen; zonder
 afhankelijkheden, later `no_std`) en deze binary.
 
-**Status: opzet, de eigen decoder is nog niet gebouwd.** De eerste stap werkt al: `flex-decoder` leest
-de uitvoer van `multimon-ng -a FLEX` en maakt er de JSON-payload van die de P2000-pijplijn verwacht.
-De DSP-voorkant staat in [`flex-dsp`](../flex-dsp) (IQ → basisband + audio), met `flex-opname` voor doorlopende
-opnames ([OPNAMES.md](../../docs/flex-decoder/OPNAMES.md)). Een ML-demodulator is uitgewerkt in
+**Status: werkende eerste eigen decoder (2026-12-26).** De keten IQ → symboolklok (`flex_dsp::framesync`) →
+FLEX-framelaag (`flex::frame`: FIW, BIW, de-interleaving, BCH 1-/2-bit, korte adressen, ALN/NUM/TON) → JSON/Zenoh
+werkt via `flex-decoder --invoer cs16|cu8` en draait live naast `multimon-ng` als referentie. `--invoer json` speelt
+eerdere JSON-regels opnieuw uit. De `multimon-ng`-invoer via stdin blijft bruikbaar als terugvaloptie. Nog gepland:
+`rtl_tcp`-client, zachte BCH (Chase-II), AMQP-uitvoer en de ML-demodulator.
+De DSP-voorkant staat in [`flex-dsp`](../flex-dsp), met `flex-opname` voor doorlopende opnames
+([OPNAMES.md](../../docs/flex-decoder/OPNAMES.md)). De ML-demodulator is uitgewerkt in
 [ML-DEMODULATOR.md](../../docs/flex-decoder/ML-DEMODULATOR.md).
 Ontwerp: [docs/flex-decoder/ONTWERP.md](../../docs/flex-decoder/ONTWERP.md), plan per fase:
 [docs/flex-decoder/BOUWPLAN.md](../../docs/flex-decoder/BOUWPLAN.md).
@@ -101,8 +104,9 @@ cargo zigbuild --release -p flex-decoder --target riscv64gc-unknown-linux-gnu   
 Zolang de binary geen libusb linkt (bron = stdin of `rtl_tcp`), is musl statisch het makkelijkst.
 Met de feature `sdr` (later) liever via Nix (`pkgsCross`) of op het doelapparaat bouwen.
 
-## Later: Zenoh en AMQP
+## Zenoh en AMQP
 
-- Feature `zenoh`: publiceert op `p2000/<node>/msg`; testen met een lokale `zenohd` en
-  `z_sub -k 'p2000/**'` of met `examples/p2000_sub` uit deze repo.
-- Feature `amqp` (`lapin`): dezelfde JSON naar een exchange; gegevens via omgeving of bestand buiten git.
+- Feature `zenoh` (**standaard aan**): `--zenoh tcp/<router>:7447` publiceert op `p2000/<node>/msg` en (live)
+  `p2000/<node>/status`; testen met een lokale `zenohd` en `z_sub -k 'p2000/**'` of met `examples/p2000_sub` uit
+  deze repo.
+- Feature `amqp` (`lapin`, gepland): dezelfde JSON naar een exchange; gegevens via omgeving of bestand buiten git.

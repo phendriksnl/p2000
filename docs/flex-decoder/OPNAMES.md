@@ -5,21 +5,22 @@ Doorlopend opnemen naast de bestaande ontvangers, voor de eigen DSP, de framelaa
 Alleen ontvangen.
 
 ```text
-rtl_sdr ─cu8 1,024 MS/s─► flex-opname ─┬─ basisband-IQ 25,6 kS/s per uur ──► /srv/p2000-sdr/iq/iq-<UTC>.cs16 + .json
- (afgestemd 25 kHz                      └─ FM-audio 22 050 Hz ─► multimon-ng -a FLEX ─► flex-decoder
-  onder 169,650 MHz)                                                    ─► /srv/p2000-sdr/meldingen/<dag>.jsonl
+rtl_sdr ─cu8 1,024 MS/s─┬─► flex-decoder --invoer cu8 ──────────────────► /srv/p2000-sdr/meldingen-eigen/<dag>.jsonl (+ Zenoh)
+ (afgestemd 25 kHz      └─► flex-opname ─┬─ basisband-IQ 25,6 kS/s ─────► /srv/p2000-sdr/iq/iq-<UTC>.cs16 + .json
+  onder 169,650 MHz)                     └─ FM-audio 22 050 Hz ─► multimon-ng -a FLEX ─► flex-decoder
+                                                                        ─► /srv/p2000-sdr/meldingen/<dag>.jsonl
 ```
 
 ## Onderdelen
 
 | Wat | Waar |
 |---|---|
-| DSP (mixen, decimeren, discriminator, audio) | `crates/flex-dsp` (zonder afhankelijkheden) |
+| DSP (mixen, decimeren, discriminator, audio, `framesync`) | `crates/flex-dsp` (zonder afhankelijkheden) |
 | Opnametool | `flex-opname` (bin in `flex-dsp`) |
 | Keten als script | `deploy/p2000-sdr-keten.sh` → `/usr/local/lib/p2000-sdr/keten.sh` |
-| Dienst | `deploy/p2000-sdr.service` (gebruiker `p2000sdr`, groep `plugdev`, alleen `/srv/p2000-sdr` schrijfbaar) |
-| Instellingen | `/etc/default/p2000-sdr` (voorbeeld `deploy/p2000-sdr.default`): node, gain, ppm, max. GB |
-| Mappen en opruimen | `deploy/p2000-sdr.tmpfiles`: `meldingen/` 90 dagen; `iq/` ruimt `flex-opname` zelf op (`SDR_MAX_GB`); `bewaard/` nooit |
+| Dienst | `deploy/p2000-sdr.service` (gebruiker `p2000sdr`, groep `plugdev`, alleen `/srv/p2000-sdr` schrijfbaar; `KillMode=mixed`, `TimeoutStopSec=20` zodat IQ-bestanden netjes sluiten) |
+| Instellingen | `/etc/default/p2000-sdr` (voorbeeld `deploy/p2000-sdr.default`): node, gain, ppm, max. GB, `SDR_EIGEN`, `SDR_ZENOH` |
+| Mappen en opruimen | `deploy/p2000-sdr.tmpfiles`: `meldingen/` en `meldingen-eigen/` 90 dagen; `iq/` ruimt `flex-opname` zelf op (`SDR_MAX_GB`); `bewaard/` nooit |
 | Uitrollen | `scripts/deploy-sdr.sh [host…]`, anders `P2000_SDR_HOSTS` uit `~/.config/p2000/deploy.env` |
 
 ```bash
@@ -35,8 +36,9 @@ vaak te weinig stroom (de dongle valt dan weg met `error -71`): gebruik een gevo
 **Opslag:** ±8,8 GB per dag. Geef `/srv/p2000-sdr` een eigen dataset of partitie, zonder snapshots en zonder
 replicatie of back-up (de opnames roteren toch), met een quota boven `SDR_MAX_GB`.
 
-**Gain:** begin op 40 dB. Staat "oversturing" in de journal boven ±0,1 %, dan lager. Is het niveau bij uitzending
-lager dan ±−30 dBFS, dan hoger (of de antenne verbeteren).
+**Gain:** begin op 40 dB. Staat "oversturing" in de journal boven ±0,1 %, dan lager (op een tweede opstellingsplek
+dichter bij een mast gaf gain 40 bijvoorbeeld 9,5 % oversturing; terugzetten naar 19,7 bracht het signaal op ±−17 dBFS
+zonder oversturing). Is het niveau bij uitzending lager dan ±−30 dBFS, dan hoger (of de antenne verbeteren).
 
 ## Bestandsformaat
 

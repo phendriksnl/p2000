@@ -236,7 +236,8 @@ systemctl restart p2000coremp135
 ```
 
 Configuratie (env of CLI-flags, `p2000coremp135 --help`):
-`P2000_SERIAL`, `P2000_BAUD`, `P2000_NODE`, `P2000_PREFIX`, `P2000_FB` (`none` = geen display),
+`P2000_SERIAL`, `P2000_BAUD`, `P2000_NODE`, `P2000_PREFIX`, `P2000_FB` (`none` = zonder LCD/touch, bijv. als een
+andere dienst het scherm van de CoreMP135 gebruikt — zo gebruikt sinds het herstel van 2026-12-25),
 `P2000_SHOW_REMOTE`, `P2000_HISTORY`, `P2000_HA_DISCOVERY`, `P2000_HA_PREFIX`, `P2000_UPS`, `P2000_UPS_PREFIX`,
 `P2000_LISTEN`, `P2000_CONNECT`, `P2000_ZENOH_MODE`, `P2000_ZENOH_CONFIG`, `RUST_LOG`, `TZ`.
 Statuspagina (LCD): `P2000_STATUS_CHECKS` (extra TCP-checks, `label=ip:poort,…`) en `P2000_HA_ADDR` (IPv4 van

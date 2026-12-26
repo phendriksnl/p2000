@@ -8,15 +8,18 @@ P2000-ontvanger en -webapp in Rust. De decoderservice `p2000coremp135` (root-cra
 (FLEX-decoder) via USB-serieel op een M5Stack CoreMP135, publiceert op Zenoh (`p2000/<node>/…`) en MQTT
 (Home Assistant-discovery), tekent het LCD/touchscreen en leest de UPS via NUT. De webapp `p2000-web` (actix)
 slaat meldingen op in SurrealDB, verrijkt ze en serveert de egui-frontend `p2000-ui` (WASM/PWA én native
-Android-app). `crates/flex` + `crates/flex-decoder` zijn een eigen FLEX-decoder in opbouw (nu: multimon-ng → JSON).
+android-app). `crates/flex` + `crates/flex-dsp` + `crates/flex-decoder` vormen een eigen FLEX-decoder
+(IQ → symboolklok → FLEX-framelaag → JSON/Zenoh; `multimon-ng` blijft beschikbaar als referentie).
 Overzicht: `README.md`; details in `docs/`.
 
 ## Taal en stijl
 
 - Docs, commentaar, logregels, UI-teksten en commitberichten in het **Nederlands**; identifiers mogen Engels zijn,
   volg wat er in het bestand staat.
-- Edition 2021 voor root, `p2000-model`, `p2000-web`, `p2000-ui`; edition 2024 voor `flex` en `flex-decoder`.
-  Geen `rust-toolchain.toml`/flake: rustup-toolchain met de targets uit de scripts. `cargo fmt`.
+- Edition 2021 voor root, `p2000-model`, `p2000-web`, `p2000-ui`; edition 2024 voor `flex`, `flex-dsp` en `flex-decoder`.
+  Geen `rust-toolchain.toml`/flake: rustup-toolchain met de targets uit de scripts.
+  Let op: de repo gebruikt niet de standaardopmaak van `rustfmt` (`cargo fmt` over de workspace herschrijft tientallen
+  bestanden); volg de bestaande compacte stijl (regels tot 120 tekens).
 - Gedeelde dependencies in `[workspace.dependencies]` van de root-`Cargo.toml`.
 
 ## Harde regels
@@ -48,10 +51,10 @@ Overzicht: `README.md`; details in `docs/`.
 | `crates/p2000-model` | gedeelde typen: meldingen, regio's, grenzen, soort incident, zoeken (`zoek.rs`), Query Builder (`vraag.rs`) |
 | `crates/p2000-web` | actix-server: `db.rs` (SurrealDB), verrijking (`capcodes`, `geo`, `helis`), `push.rs` (RFC 8291), `fcm.rs`, `deel.rs`, `feed.rs`, `webhook.rs` |
 | `crates/p2000-ui` | egui-frontend: `src/` (app, kaartlagen, `iconen.rs` + atlas, tabel, builder, replay), `iconen/` (SVG-bronnen, `scripts/iconen.sh`), `web/` (PWA-bestanden, `sw.js`, `android.html`), `android/` (Gradle + Kotlin, FCM) |
-| `crates/flex`, `crates/flex-decoder` | eigen FLEX-decoder: protocol/BCH/multimon-parser/ontdubbelen + binary; zie `crates/flex-decoder/README.md` |
-| `crates/flex-dsp` | DSP zonder afhankelijkheden (RTL-SDR-IQ → basisband 25,6 kS/s + FM-audio) en bin `flex-opname` (doorlopende opnames, dienst `p2000-sdr`) |
+| `crates/flex`, `crates/flex-decoder` | eigen FLEX-decoder: protocol/BCH(1- en 2-bit)/framelaag (`flex::frame`)/multimon-parser/ontdubbelen + binary (`--invoer cs16\|cu8\|json`, feature `zenoh`); zie `crates/flex-decoder/README.md` |
+| `crates/flex-dsp` | DSP zonder afhankelijkheden (RTL-SDR-IQ → basisband 25,6 kS/s + FM-audio, symboolklok `framesync`) en bin `flex-opname` (doorlopende opnames, dienst `p2000-sdr`) |
 | `docs/` | `DECODER.md` (topics, MQTT, HA, UPS), `P2000-WEB.md` (webapp, API, valkuilen SurrealDB 3), `flex-decoder/` (ONTWERP, BOUWPLAN, OPNAMES, ML-DEMODULATOR), `ANTENNE-GROUNDPLANE.md` |
-| `scripts/` | `build.sh`, `build-web.sh`, `build-android.sh`, `deploy.sh`, `deploy-p2000.sh`, `deploy-sdr.sh`, Python-scripts voor capcodes/posten/grenzen/regio's |
+| `scripts/` | `build.sh`, `build-web.sh`, `build-android.sh`, `iconen.sh`, `deploy.sh`, `deploy-p2000.sh`, `deploy-sdr.sh`, Python-scripts voor capcodes/posten/grenzen/regio's, `llm/` (regeltoetsing + gouden set + distillatieproef), `extern/` (`alarmeringen.py`, `dashpatch.py` voor archiefherstel) |
 | `deploy/` | systemd-units, udev-regel, `zenohd.json5`, NUT, firewall, voorbeeldinstellingen, `p2000-sdr*` (RTL-SDR-opnameketen) |
 | `nix/android-sdk.nix` | Android-SDK voor `scripts/build-android.sh` |
 | `dist/` | build-uitvoer (`web/`, `android/`), staat in `.gitignore` |
@@ -70,8 +73,10 @@ cargo zigbuild --release -p p2000-web --target x86_64-unknown-linux-musl        
 ```
 
 - `wasm-bindgen-cli` moet exact de versie van het `wasm-bindgen`-crate in `Cargo.lock` hebben.
+  Als `binaryen` (`wasm-opt`) en `brotli` op `PATH` staan, verkleint `build-web.sh` de wasm (`-Oz`) en maakt een `.br`.
 - Android: zie de kop van `scripts/build-android.sh` (cargo-ndk, Gradle, JDK 17, SDK uit `nix/android-sdk.nix`,
-  eigen `google-services.json`). APK komt in `dist/android/`.
+  eigen `google-services.json`). APK (~14 MB, Android 7.0+) komt in `dist/android/` en wordt door `deploy-p2000.sh`
+  aangeboden op `/android.html`.
 - Uitrollen: `HOST=root@<coremp135> scripts/deploy.sh` (service + webapp op de CoreMP135) en
   `scripts/deploy-p2000.sh root@<webserver>` (webapp + frontend + APK), `scripts/deploy-sdr.sh` (RTL-SDR-opnameketen
   `p2000-sdr`, zie `docs/flex-decoder/OPNAMES.md`). Alleen op verzoek.

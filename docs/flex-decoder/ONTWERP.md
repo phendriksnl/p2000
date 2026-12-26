@@ -1,6 +1,6 @@
 # Ontwerp flex-decoder
 
-Status: opzet. Gemarkeerd met **(voorstel)** is een eigen aanvulling die niet uit de gesprekken komt.
+Status: **werkende eigen decoder** (2026-12-26; `rtl_tcp`, Chase-II, AMQP en ML-demodulator nog gepland). Gemarkeerd met **(voorstel)** is een eigen aanvulling die niet uit de gesprekken komt.
 
 ## 1. Keten
 
@@ -20,9 +20,9 @@ Alles zit in één binary `flex-decoder`; onderdelen zijn crates zodat ze los te
 
 | Crate | Rol | Status |
 |---|---|---|
-| `flex` | types (`Bericht`, `Capcode`, …), BCH(31,21), multimon-ng-parser, ontdubbelen, framelaag | types/BCH/parser/dedup werken, framelaag stub |
-| `flex-decoder` | binary: bron kiezen, uitvoer naar stdout/Zenoh/AMQP | stdin → JSON werkt |
-| `flex-dsp` | IQ → basisband-IQ (25,6 kS/s) + FM-audio; bin `flex-opname` (opnames, zie [OPNAMES.md](OPNAMES.md)) | mixen/decimeren/discriminator werken; klokherstel en slicer nog niet |
+| `flex` | types (`Bericht`, `Capcode`, …), BCH(31,21) (1- en 2-bitcorrectie), multimon-ng-parser, ontdubbelen, framelaag (`flex::frame`) | werkt (175/176 gelijk aan multimon-ng + extra meldingen) |
+| `flex-decoder` | binary: bron kiezen (`stdin`, `cs16`, `cu8`, `json`), uitvoer naar stdout/Zenoh/AMQP | werkt (stdout + Zenoh; AMQP en `rtl_tcp` gepland) |
+| `flex-dsp` | IQ → basisband-IQ (25,6 kS/s) + FM-audio; symboolklok (`framesync`); bin `flex-opname` (opnames, zie [OPNAMES.md](OPNAMES.md)) | werkt |
 | `flex-ml` | ML-demodulator: CNN-inferentie zonder afhankelijkheden, zie [ML-DEMODULATOR.md](ML-DEMODULATOR.md) | ontwerp |
 
 ## 2. Signaal en protocol (P2000)
@@ -33,17 +33,18 @@ Alles zit in één binary `flex-decoder`; onderdelen zijn crates zodat ze los te
 - Frame: 1,875 s, 128 frames per cyclus, 15 cycli per uur (cyclus 0-14, frame 0-127; multimon-ng
   toont `07.127`).
 - Codewoorden van 32 bits: 21 data + 10 BCH + 1 pariteit. BCH(31,21) met
-  g(x) = x¹⁰+x⁹+x⁸+x⁶+x⁵+x³+1 (geïmplementeerd in `flex::bch`, één-bitcorrectie).
+  g(x) = x¹⁰+x⁹+x⁸+x⁶+x⁵+x³+1 (geïmplementeerd in `flex::bch`, 1- en 2-bitcorrectie).
 - Berichttypes in multimon-ng-uitvoer: `ALN` = **alfanumeriek** (niet "ambulance", zoals in een
   gesprek werd gesuggereerd), `NUM`, `TON`. Andere codes bewaren als `Onbekend`.
 - Fragmentvlag `K` (compleet), `F` (fragment), `C` (vervolg); fase `A`-`D`.
 
-Bevestigd met een eigen opname (26-12-2026, [ML-DEMODULATOR.md](ML-DEMODULATOR.md) §2): sync-marker
-`0xA6C6AAAA` tussen A-woord en zijn complement, één sync per 3000 symbolen (1,875 s), A-woord `0x870C` = 1600/2,
-en de **polariteit: hogere frequentie = bit 0**.
+Bevestigd met eigen opnames (26-12-2026, [ML-DEMODULATOR.md](ML-DEMODULATOR.md) §2 en [BOUWPLAN.md](BOUWPLAN.md)):
+sync-marker `0xA6C6AAAA` tussen A-woord en zijn complement, één sync per 3000 symbolen (1,875 s), A-woord `0x870C` =
+1600/2, de **polariteit** (in de sync lage frequentie = 1, in FIW/data hoge frequentie = 1), LSB-eerst bitvolgorde
+per codewoord en korte adressen → dezelfde capcodes als `multimon-ng`.
 
 Nog te verifiëren: de andere A-woordcodes in `flex::decoder::SYNC_CODES` (overgenomen uit de publieke
-multimon-ng-bron), de bitvolgorde per codewoord en de omrekening kort adres → capcode (`adres - 0x8000`).
+multimon-ng-bron; op P2000 nog niet gezien) en lange adressen (nog niet gezien in de opnames).
 
 ## 3. DSP (zoals uitgewerkt in het DSP-gesprek)
 
@@ -55,9 +56,9 @@ is de frequentieresolutie krap.
    digitaal terugschuiven, laagdoorlaat + decimeren naar **25,6 kS/s** (16 samples per symbool; gebouwd in `flex-dsp`).
 3. **FM-discriminator**: Δθ = arg(s[k] · conj(s[k-1])). Toestand (vorige sample) bewaren tussen buffers.
 4. **Laagdoorlaat** op het basisband-signaal.
-5. **Symbool- en klokherstel**: Mueller & Müller (of eenvoudiger: nuldoorgangen volgen, of het raster uit de sync
-   halen); slicer `< 0` → 1 (gemeten: hogere frequentie = 0).
-6. Bits naar de framelaag.
+5. **Symbool- en klokherstel**: gebouwd in `flex_dsp::framesync` (16 deelsymboolposities, beste op de sync, matched
+   filter, zachte symbolen per frame).
+6. Zachte symbolen naar de framelaag (`flex::frame`).
 
 Crates: `num-complex`, eventueel `rustfft`; SDR via `rtlsdr`-bindings of een `rtl_tcp`-client
 (**voorstel**: begin met `rtl_tcp`, dan hoeft de binary geen libusb te linken en past het bij de
@@ -69,8 +70,8 @@ Aansluiten op wat er in het homelab al draait (niet wijzigen):
 
 | Key / queue | Payload | Status |
 |---|---|---|
-| `p2000/<node>/msg` | JSON, zie hieronder | fase 1 (stdout), fase 2 (Zenoh) |
-| `p2000/<node>/status` | **voorstel**: `{node, uptime_s, syncs, frames, berichten, bch_fouten, rssi_dbfs}` (naar het voorbeeld van de `# alive`-regels van de T-Echo) | fase 4 |
+| `p2000/<node>/msg` | JSON, zie hieronder | werkt (stdout, Zenoh via `--zenoh`) |
+| `p2000/<node>/status` | `{node, uptime_s, syncs, frames, berichten, bch_fouten, rssi_dbfs}` | werkt live (Zenoh via `--zenoh`) |
 | AMQP exchange `p2000` | dezelfde JSON | optioneel, fase 4 |
 
 `<node>`: **voorstel** `sdr-<host>` (bijv. `sdr-thuis`), zodat hij niet botst met `core`.
@@ -122,7 +123,7 @@ bestaande payloads; `source_time`, `bps` en `decoder` zijn extra en worden door 
 - Waar komt classificatie (`discipline`, `prio`, `regio`)? In de decoder, of blijft dat stroomafwaarts
   (p2000-web heeft al een capcode-tabel)? Voorkeur: stroomafwaarts, één plek.
 - Tijd: `received_at` is nu de systeemklok (UTC). FLEX zendt zelf tijdinformatie mee; is die bruikbaar?
-- Twee-bitcorrectie BCH: nodig voor goede gevoeligheid; hoe vaak komt het voor?
+- Twee-bitcorrectie BCH: inmiddels geïmplementeerd in `flex::bch`; de volgende stap is zachte BCH (Chase-II).
 - RTL-SDR direct (libusb) of `rtl_tcp`? Bij een eerdere opzet in een container liep USB-doorgifte vast; `rtl_tcp`
   werkte. Voorlopig: `rtl_sdr` op de host zelf, in een pipe naar `flex-opname` (dienst `p2000-sdr`).
 - Waar komt ML? Alleen in de demodulatie (IQ → zachte bits); de framelaag blijft klassiek. Zie [ML-DEMODULATOR.md](ML-DEMODULATOR.md).
