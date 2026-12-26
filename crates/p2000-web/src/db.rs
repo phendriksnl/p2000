@@ -560,31 +560,37 @@ pub struct StatsCache(tokio::sync::Mutex<HashMap<i64, (Uur, std::time::Instant)>
 
 const MAX_VERLOPEN: usize = 48;
 
+/// Aantal uren per DB-query (ca. 3.500 meldingen), zodat een koude cache de gedeelde WebSocket naar SurrealDB
+/// niet verzadigt met 100k+ rijen in één antwoord.
+const STATS_STAP_UREN: i64 = 24;
+
 pub async fn stats(db: &Db, cache: &StatsCache, uren: u32) -> Result<Stats> {
     use std::time::Duration as D;
     let uren = uren.clamp(1, 24 * 31);
     let nu = Utc::now().timestamp().div_euclid(3600);
     let eerste = nu - uren as i64 + 1;
-    let mut c = cache.0.lock().await;
-    c.retain(|h, _| *h > nu - 24 * 32);
-    let mut verlopen = 0;
-    let nodig: Vec<i64> = (eerste..=nu)
-        .filter(|h| match c.get(h) {
-            None => true,
-            Some((_, t)) if *h >= nu - 2 => t.elapsed() > D::from_secs(60),
-            Some((_, t)) => {
-                t.elapsed() > D::from_secs(24 * 3600) && {
-                    verlopen += 1;
-                    verlopen <= MAX_VERLOPEN
+    let nodig: Vec<i64> = {
+        let mut c = cache.0.lock().await;
+        c.retain(|h, _| *h > nu - 24 * 32);
+        let mut verlopen = 0;
+        (eerste..=nu)
+            .filter(|h| match c.get(h) {
+                None => true,
+                Some((_, t)) if *h >= nu - 2 => t.elapsed() > D::from_secs(60),
+                Some((_, t)) => {
+                    t.elapsed() > D::from_secs(24 * 3600) && {
+                        verlopen += 1;
+                        verlopen <= MAX_VERLOPEN
+                    }
                 }
-            }
-        })
-        .collect();
-    // Aaneengesloten reeksen uren: één query per reeks
+            })
+            .collect()
+    };
+    // Aaneengesloten reeksen uren, opgeknipt in porties van hooguit `STATS_STAP_UREN` (mutex niet vasthouden!)
     let mut reeksen: Vec<(i64, i64)> = Vec::new();
     for h in nodig {
         match reeksen.last_mut() {
-            Some(r) if r.1 + 1 == h => r.1 = h,
+            Some(r) if r.1 + 1 == h && (r.1 - r.0 + 1) < STATS_STAP_UREN => r.1 = h,
             _ => reeksen.push((h, h)),
         }
     }
@@ -598,9 +604,9 @@ pub async fn stats(db: &Db, cache: &StatsCache, uren: u32) -> Result<Stats> {
             .bind(("tot", tot))
             .await?
             .take(0)?;
-        let mut uren: HashMap<i64, Uur> = (a..=b).map(|h| (h, Uur::default())).collect();
+        let mut uren_map: HashMap<i64, Uur> = (a..=b).map(|h| (h, Uur::default())).collect();
         for r in &rijen {
-            let Some(u) = r["t"].as_i64().and_then(|t| uren.get_mut(&t.div_euclid(3600))) else { continue };
+            let Some(u) = r["t"].as_i64().and_then(|t| uren_map.get_mut(&t.div_euclid(3600))) else { continue };
             u.totaal += 1;
             let tel = |m: &mut HashMap<String, u64>, k: &str| *m.entry(k.to_string()).or_default() += 1;
             if let Some(d) = r["discipline"].as_str() {
@@ -623,9 +629,11 @@ pub async fn stats(db: &Db, cache: &StatsCache, uren: u32) -> Result<Stats> {
             }
         }
         let t = std::time::Instant::now();
-        c.extend(uren.into_iter().map(|(h, u)| (h, (u, t))));
+        let mut c = cache.0.lock().await;
+        c.extend(uren_map.into_iter().map(|(h, u)| (h, (u, t))));
     }
     // Optellen
+    let c = cache.0.lock().await;
     let mut som = Uur::default();
     let mut per_uur = Vec::new();
     let mut per_dag_uur = vec![0u32; 168];

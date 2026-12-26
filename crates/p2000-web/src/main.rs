@@ -849,14 +849,15 @@ async fn main() -> Result<()> {
 
     let helis = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     tokio::spawn(helis::volgen(helis.clone(), live_tx.clone()));
-    // Statistiek over 31 dagen alvast in de cache (eerste keer ~20 s), zodat de eerste bezoeker niet wacht
+    // Statistiek niet bij het opstarten in één klap over 31 dagen trekken: vul alleen de laatste 24 uur vooraf,
+    // de rest laadt `db::stats` in porties van 24 uur zodra iemand 7/30 dagen opvraagt (zonder de WS te blokkeren).
     let stats = Arc::new(db::StatsCache::default());
     {
         let (db, stats) = (db.clone(), stats.clone());
         tokio::spawn(async move {
             let t = std::time::Instant::now();
-            match db::stats(&db, &stats, 24 * 31).await {
-                Ok(s) => info!("statistiek: {} meldingen over 31 dagen in de cache ({:.1} s)", s.totaal, t.elapsed().as_secs_f32()),
+            match db::stats(&db, &stats, 24).await {
+                Ok(s) => info!("statistiek: {} meldingen (24 uur) in de cache ({:.1} s)", s.totaal, t.elapsed().as_secs_f32()),
                 Err(e) => warn!("statistiek vooraf: {e:#}"),
             }
         });
