@@ -182,28 +182,30 @@ pub async fn ingest(db: &Db, m: &Message) -> Result<()> {
         .unwrap_or_else(|_| Utc::now());
 
     let beschadigd = m.page.extra.get("damaged").and_then(Value::as_bool).unwrap_or(false);
-    let van = (tijd - SAMENVOEG_VENSTER).to_rfc3339();
-    let tot = (tijd + SAMENVOEG_VENSTER).to_rfc3339();
+    // Als datetime binden, niet als string met `<datetime>$x`: met een cast gebruikt SurrealDB 3 de index op `tijd`
+    // niet als bereik (volledige scan; 3,7 s tegen 2 ms per ingest bij 200 000 meldingen, gemeten 26-12-2026).
+    let van = tijd - SAMENVOEG_VENSTER;
+    let tot = tijd + SAMENVOEG_VENSTER;
     const VELDEN: &str = "record::id(id) AS id, tekst, beschadigd, capcodes, nodes, rssi, discipline";
     let mut res = db
         .query(format!(
-            "SELECT {VELDEN} FROM melding WHERE tekst = $tekst AND tijd > <datetime>$van AND tijd < <datetime>$tot LIMIT 1"
+            "SELECT {VELDEN} FROM melding WHERE tekst = $tekst AND tijd > $van AND tijd < $tot LIMIT 1"
         ))
         .bind(("tekst", tekst.to_string()))
-        .bind(("van", van.clone()))
-        .bind(("tot", tot.clone()))
+        .bind(("van", van))
+        .bind(("tot", tot))
         .await?;
     let mut bestaand: Vec<Value> = res.take(0)?;
     if bestaand.is_empty() && !m.page.capcodes.is_empty() {
         // Verminkte of afgekapte kopie van hetzelfde bericht (zelfde venster, gedeelde capcode), zie samenvoegen.rs
         let kandidaten: Vec<Value> = db
             .query(format!(
-                "SELECT {VELDEN}, math::abs(time::unix(tijd) - time::unix(<datetime>$t)) AS dt FROM melding WHERE tijd > <datetime>$van AND tijd < <datetime>$tot AND capcodes CONTAINSANY $caps LIMIT 20"
+                "SELECT {VELDEN}, math::abs(time::unix(tijd) - time::unix($t)) AS dt FROM melding WHERE tijd > $van AND tijd < $tot AND capcodes CONTAINSANY $caps LIMIT 20"
             ))
             .bind(("van", van))
             .bind(("tot", tot))
             .bind(("caps", m.page.capcodes.clone()))
-            .bind(("t", tijd.to_rfc3339()))
+            .bind(("t", tijd))
             .await?
             .take(0)?;
         // Dichtstbijzijnde kopie; binnen een paar seconden (zelfde frame) geldt de ruimere regel voor verminkte tekst
@@ -370,13 +372,24 @@ fn lijst(s: &Option<String>) -> Option<Vec<String>> {
     (!v.is_empty()).then_some(v)
 }
 
+/// Tijdstip uit een filter (RFC 3339 of alleen een datum), als datetime om te binden (zie `ingest`: geen cast).
+fn tijdstip(s: &str) -> Result<DateTime<Utc>> {
+    if let Ok(t) = DateTime::parse_from_rfc3339(s.trim()) {
+        return Ok(t.with_timezone(&Utc));
+    }
+    let d = chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").map_err(|_| anyhow!("ongeldig tijdstip {s:?}"))?;
+    Ok(d.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc())
+}
+
 pub async fn meldingen(db: &Db, f: &Filter) -> Result<Vec<Melding>> {
     let mut waar = vec!["true".to_string()];
-    if f.voor.is_some() {
-        waar.push("tijd < <datetime>$voor".into());
+    let voor = f.voor.as_deref().map(tijdstip).transpose()?;
+    let na = f.na.as_deref().map(tijdstip).transpose()?;
+    if voor.is_some() {
+        waar.push("tijd < $voor".into());
     }
-    if f.na.is_some() {
-        waar.push("tijd >= <datetime>$na".into());
+    if na.is_some() {
+        waar.push("tijd >= $na".into());
     }
     // Zoekexpressie (EN/OF/NIET, haakjes; zie `p2000_model::zoek`): elke term wordt een eigen parameter $z0, $z1, …
     let mut termen: Vec<String> = Vec::new();
@@ -426,8 +439,8 @@ pub async fn meldingen(db: &Db, f: &Filter) -> Result<Vec<Melding>> {
     }
     let mut res = q
         .bind(("limit", f.limit.unwrap_or(200).min(1000) as i64))
-        .bind(("voor", f.voor.clone().unwrap_or_default()))
-        .bind(("na", f.na.clone().unwrap_or_default()))
+        .bind(("voor", voor.unwrap_or_default()))
+        .bind(("na", na.unwrap_or_default()))
         .bind(("discipline", lijst(&f.discipline).unwrap_or_default()))
         .bind(("prio", lijst(&f.prio).unwrap_or_default()))
         .bind(("capcode", f.capcode.unwrap_or(0) as i64))

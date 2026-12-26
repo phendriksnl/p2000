@@ -164,12 +164,23 @@ async fn zoek(db: &Db, z: &Zoek) -> Result<Option<Locatie>> {
 /// opgevraagd (op de CoreMP135 kost één opvraging bijna een seconde, vooral de TLS-handshake).
 pub(crate) async fn portie(db: &Db, uit: Option<&tokio::sync::mpsc::Sender<String>>) -> Result<usize> {
     use futures_util::StreamExt;
-    let rijen: Vec<Value> = db
-        .query("SELECT record::id(id) AS id, tekst, tijd, incident, test, discipline, prio, regio FROM melding WHERE geo_v = NONE OR geo_v < $v ORDER BY tijd DESC LIMIT $n")
-        .bind(("v", GEO_VERSIE))
+    // Twee losse indexzoekacties in plaats van `geo_v = NONE OR geo_v < $v ORDER BY tijd DESC`: die haalde de hele
+    // achterstand op om te sorteren (8,9 s per portie bij 14 000 meldingen, gemeten 26-12-2026). Nieuwe meldingen
+    // (nog geen geo_v) eerst en nieuwste eerst; daarna de achterstand in indexvolgorde (0,4 s).
+    const VELDEN: &str = "record::id(id) AS id, tekst, tijd, incident, test, discipline, prio, regio";
+    let mut rijen: Vec<Value> = db
+        .query(format!("SELECT {VELDEN} FROM melding WHERE geo_v = NONE ORDER BY tijd DESC LIMIT $n"))
         .bind(("n", PORTIE))
         .await?
         .take(0)?;
+    if rijen.is_empty() {
+        rijen = db
+            .query(format!("SELECT {VELDEN} FROM melding WHERE geo_v < $v LIMIT $n"))
+            .bind(("v", GEO_VERSIE))
+            .bind(("n", PORTIE))
+            .await?
+            .take(0)?;
+    }
     let werk: Vec<(String, Option<Zoek>, &Value)> = rijen
         .iter()
         .filter_map(|r| Some((r["id"].as_str()?.to_string(), zoekterm(r["tekst"].as_str()?, r["regio"].as_u64().and_then(|g| u8::try_from(g).ok())), r)))
@@ -278,18 +289,20 @@ fn afstand_m(a: (f64, f64), b: (f64, f64)) -> f64 {
 /// Melding bij een incident zetten: dichtbij in plaats en tijd een bestaande bundel → die; anders een nieuwe
 /// (id van deze melding), en buren zonder bundel gaan mee. Daarna het aantal bijwerken.
 async fn bundelen(db: &Db, id: &str, tijd: &str, l: &Locatie) -> Result<()> {
+    let t = chrono::DateTime::parse_from_rfc3339(tijd)?.with_timezone(&chrono::Utc);
     let straal = if l.precisie == "hectometerpaal" { BUNDEL_M_SNELWEG } else { BUNDEL_M };
     let dlat = straal / 111_000.0;
     let dlon = straal / (111_000.0 * l.lat.to_radians().cos());
     let buren: Vec<Value> = db
         .query(
             "SELECT record::id(id) AS id, bundel, locatie.lat AS lat, locatie.lon AS lon FROM melding
-             WHERE tijd > <datetime>$t - <duration>$w AND tijd < <datetime>$t + <duration>$w
+             WHERE tijd > $van AND tijd < $tot
                AND locatie.lat > $la0 AND locatie.lat < $la1 AND locatie.lon > $lo0 AND locatie.lon < $lo1
                AND record::id(id) != $id AND incident NOT IN ['besteld', 'vws'] AND test != true",
         )
-        .bind(("t", tijd.to_string()))
-        .bind(("w", format!("{BUNDEL_MIN}m")))
+        // Grenzen als datetime binden: met `<datetime>$t ± …` gebruikt SurrealDB de index op `tijd` niet (zie db::ingest)
+        .bind(("van", t - chrono::Duration::minutes(BUNDEL_MIN)))
+        .bind(("tot", t + chrono::Duration::minutes(BUNDEL_MIN)))
         .bind(("la0", l.lat - dlat))
         .bind(("la1", l.lat + dlat))
         .bind(("lo0", l.lon - dlon))
