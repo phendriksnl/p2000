@@ -10,6 +10,7 @@ pub mod geo;
 pub mod iconen;
 pub mod kaartlagen;
 pub mod replay;
+pub mod stijl;
 pub mod tabel;
 
 pub use app::App;

@@ -194,6 +194,22 @@ pub enum Inbox {
     Feed(Result<Vec<FeedItem>, String>),
     /// RainViewer-radarinfo (host + beschikbare frames).
     Radar(Result<RadarInfo, String>),
+    /// Optionele opstelpunten/masten (`/api/masten`).
+    Masten(Result<Vec<Mast>, String>),
+}
+
+/// Optioneel opstelpunt/zendmast voor de kaartlaag (uit `/api/masten`).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Mast {
+    pub naam: String,
+    pub lat: f64,
+    pub lon: f64,
+    #[serde(default)]
+    pub soort: String,
+    #[serde(default)]
+    pub hoogte_m: Option<f64>,
+    #[serde(default)]
+    pub notitie: String,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -364,8 +380,16 @@ pub struct App {
     filters_venster: bool,
     /// Op brede schermen: de filterzijbalk ingeklapt (meer ruimte voor lijst/tabel/kaart).
     filters_dicht: bool,
-    /// Tijd van de laatste deel-actie, voor de bevestigings-toast.
+    /// Tijd van de laatste deel-actie (legacy; vervangen door `toasts`).
     deel_tijd: Option<f64>,
+    /// Korte meldingen onderin (SkirmTAK-stijl).
+    toasts: Vec<crate::stijl::Toast>,
+    /// Inklapbare linker navigatiezijbalk (compact = alleen iconen).
+    nav_compact: bool,
+    /// Optionele opstelpunten/masten (`/api/masten`) + schakelaar op de kaart.
+    masten: Vec<Mast>,
+    masten_tonen: bool,
+    masten_gehaald: bool,
     /// Pushfilter (Android): welke meldingen een notificatie geven.
     push: PushInstelling,
     /// Instellingenvenster voor de push openklappen.
@@ -431,8 +455,8 @@ pub struct App {
     /// Invoervelden om een stream toe te voegen.
     stream_in_naam: String,
     stream_in_url: String,
-    /// Licht, donker of volgens het systeem (onthouden).
-    thema: egui::ThemePreference,
+    /// Licht, donker, zachtgrijs of volgens het systeem (onthouden).
+    thema_modus: crate::stijl::ThemaModus,
     /// Laatst aan de HTML doorgegeven thema (true = donker).
     html_thema: Option<bool>,
 }
@@ -440,24 +464,21 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, basis: Option<String>) -> Self {
         let basis = basis.unwrap_or_else(web_basis).trim_end_matches('/').to_string();
-        // Iets steviger tekstcontrast dan de egui-standaard (de grijze tekst was aan de vage kant), per thema:
-        // lichte tekst op donker, donkere tekst op licht (eerder kreeg het lichte thema ook bijna-witte tekst).
-        cc.egui_ctx.style_mut_of(egui::Theme::Dark, |s| {
-            s.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_gray(235);
-            s.visuals.widgets.inactive.fg_stroke.color = Color32::from_gray(235);
-        });
-        cc.egui_ctx.style_mut_of(egui::Theme::Light, |s| {
-            s.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_gray(20);
-            s.visuals.widgets.inactive.fg_stroke.color = Color32::from_gray(20);
-            s.visuals.weak_text_color = Some(Color32::from_gray(85));
-            s.visuals.panel_fill = Color32::from_gray(246);
-            s.visuals.window_fill = Color32::from_gray(252);
-            s.visuals.faint_bg_color = Color32::from_gray(232);
-            s.visuals.extreme_bg_color = Color32::WHITE;
-            s.visuals.hyperlink_color = Color32::from_rgb(0, 90, 200);
-        });
-        let thema: egui::ThemePreference = cc.storage.and_then(|s| eframe::get_value(s, "thema")).unwrap_or(egui::ThemePreference::System);
-        cc.egui_ctx.set_theme(thema);
+        // SkirmTAK-geïnspireerd meldkamer-palet (donker/licht/zachtgrijs) met fallback op het oude `thema`.
+        let thema_modus: crate::stijl::ThemaModus = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, "thema_modus"))
+            .or_else(|| {
+                cc.storage
+                    .and_then(|s| eframe::get_value::<egui::ThemePreference>(s, "thema"))
+                    .map(|t| match t {
+                        egui::ThemePreference::Light => crate::stijl::ThemaModus::Licht,
+                        egui::ThemePreference::Dark => crate::stijl::ThemaModus::Donker,
+                        egui::ThemePreference::System => crate::stijl::ThemaModus::Systeem,
+                    })
+            })
+            .unwrap_or_default();
+        crate::stijl::pas_thema_toe(&cc.egui_ctx, thema_modus);
         // Afbeeldingsloaders (voor feed-thumbnails op de wallboard, via de eigen proxy).
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let (tx, rx) = channel();
@@ -555,6 +576,11 @@ impl App {
             filters_venster: false,
             filters_dicht: cc.storage.and_then(|st| eframe::get_value(st, "filters_dicht")).unwrap_or(false),
             deel_tijd: None,
+            toasts: Vec::new(),
+            nav_compact: cc.storage.and_then(|st| eframe::get_value(st, "nav_compact")).unwrap_or(false),
+            masten: Vec::new(),
+            masten_tonen: cc.storage.and_then(|st| eframe::get_value(st, "masten_tonen")).unwrap_or(false),
+            masten_gehaald: false,
             push: cc.storage.and_then(|st| eframe::get_value(st, "push")).unwrap_or_default(),
             push_venster: false,
             push_capcodes_in: String::new(),
@@ -589,7 +615,7 @@ impl App {
             stream_keuze: None,
             stream_in_naam: String::new(),
             stream_in_url: String::new(),
-            thema,
+            thema_modus,
             html_thema: None,
         };
         app.push_capcodes_in = app.push.capcodes.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
@@ -713,6 +739,8 @@ impl App {
                 Inbox::Builder(r) => self.builder.antwoord(r),
                 Inbox::Helis(Ok(v)) => self.helis = v,
                 Inbox::Helis(Err(_)) => {}
+                Inbox::Masten(Ok(v)) => self.masten = v,
+                Inbox::Masten(Err(_)) => {}
                 Inbox::Lopend(Ok(v)) => self.lopend = v,
                 Inbox::Lopend(Err(e)) => self.fout = Some(format!("lopende incidenten laden: {e}")),
                 Inbox::Feed(Ok(v)) => {
@@ -1107,6 +1135,46 @@ struct Helis {
     lijst: Vec<Heli>,
 }
 
+/// Optionele opstelpunten/masten (`/api/masten`): driehoekje met mastlijn en label bij inzoomen/hover.
+struct Masten {
+    lijst: Vec<Mast>,
+}
+
+impl Plugin for Masten {
+    fn run(self: Box<Self>, ui: &mut egui::Ui, response: &egui::Response, projector: &Projector, memory: &MapMemory) {
+        if self.lijst.is_empty() {
+            return;
+        }
+        let painter = ui.painter().with_clip_rect(response.rect);
+        let muis = response.hover_pos();
+        let toon_labels = memory.zoom() >= 11.0;
+        let kleur = Color32::from_rgb(0xf2, 0xa5, 0x41);
+        for m in &self.lijst {
+            let p = projector.project(lon_lat(m.lon, m.lat)).to_pos2();
+            if !response.rect.expand(24.0).contains(p) {
+                continue;
+            }
+            let r = 6.0;
+            let tri = vec![p + egui::vec2(0.0, -r * 1.4), p + egui::vec2(r, r * 0.7), p + egui::vec2(-r, r * 0.7)];
+            painter.add(egui::Shape::convex_polygon(tri, kleur, Stroke::new(1.2, Color32::from_black_alpha(190))));
+            painter.circle_filled(p + egui::vec2(0.0, -r * 1.4), 2.0, Color32::WHITE);
+            let hover = muis.is_some_and(|mu| mu.distance(p) < 11.0);
+            if toon_labels || hover {
+                let h = m.hoogte_m.map(|v| format!(" · {v:.0} m")).unwrap_or_default();
+                let s = if m.soort.is_empty() { String::new() } else { format!(" ({})", m.soort) };
+                let tekst = format!("{}{h}{s}", m.naam);
+                let pos = p + egui::vec2(9.0, -7.0);
+                let g = painter.layout_no_wrap(tekst, egui::FontId::proportional(11.0), Color32::WHITE);
+                painter.rect_filled(egui::Rect::from_min_size(pos, g.size()).expand(2.0), 3.0, Color32::from_black_alpha(185));
+                painter.galley(pos, g, Color32::WHITE);
+            }
+            if hover && !m.notitie.is_empty() {
+                response.clone().on_hover_text_at_pointer(format!("{}\n{}", m.naam, m.notitie));
+            }
+        }
+    }
+}
+
 impl Plugin for Helis {
     fn run(self: Box<Self>, ui: &mut egui::Ui, _: &egui::Response, projector: &Projector, _: &MapMemory) {
         let painter = ui.painter();
@@ -1426,7 +1494,107 @@ impl Plugin for Markers<'_> {
 }
 
 impl App {
+    /// Linker navigatiezijbalk in SkirmTAK-stijl (op brede schermen): gegroepeerde tabs, inklapbaar naar 52 px.
+    fn nav_zijbalk(&mut self, ui: &mut egui::Ui) {
+        let p = crate::stijl::Palet::van(ui);
+        let compact = self.nav_compact;
+        const GROEPEN: &[(&str, &[(Tab, &str, &str)])] = &[
+            ("Actueel", &[(Tab::Live, "M", "Meldingen"), (Tab::Lopend, "N", "Nu bezig"), (Tab::Kaart, "K", "Kaart")]),
+            ("Analyse", &[(Tab::Tabel, "T", "Tabel"), (Tab::Builder, "Q", "Query Builder"), (Tab::Statistiek, "S", "Statistiek")]),
+            ("Systeem", &[(Tab::Api, "A", "API")]),
+        ];
+        egui::Panel::left("nav")
+            .exact_size(if compact { 52.0 } else { 188.0 })
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.chrome)
+                    .stroke(egui::Stroke::new(1.0, p.rand))
+                    .inner_margin(egui::Margin::symmetric(if compact { 6 } else { 10 }, 8)),
+            )
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("p2000-nav-scroll").show(ui, |ui| {
+                    for (titel, tabs) in GROEPEN {
+                        if !compact {
+                            crate::stijl::sectie_kop(ui, titel);
+                        } else {
+                            ui.add_space(4.0);
+                        }
+                        for &(tab, kort, naam) in *tabs {
+                            let actief = match self.weergave {
+                                Weergave::Tabbladen => self.tab == tab,
+                                Weergave::Vensters => self.vensters.contains(&tab),
+                            };
+                            let tekst = if compact { kort } else { naam };
+                            let b = egui::Button::new(RichText::new(tekst).color(if actief { p.accent } else { p.tekst }))
+                                .fill(if actief { p.accent_bg } else { Color32::TRANSPARENT })
+                                .stroke(if actief { Stroke::new(1.0, p.accent) } else { Stroke::NONE })
+                                .min_size(egui::vec2(ui.available_width(), 28.0));
+                            let r = ui.add(b).on_hover_text(naam);
+                            if r.clicked() {
+                                match self.weergave {
+                                    Weergave::Tabbladen => self.tab = tab,
+                                    Weergave::Vensters => {
+                                        if self.vensters.contains(&tab) {
+                                            self.vensters.retain(|v| *v != tab);
+                                        } else {
+                                            self.vensters.push(tab);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !compact {
+                        crate::stijl::sectie_kop(ui, "Weergave");
+                        let (andere, label) = match self.weergave {
+                            Weergave::Tabbladen => (Weergave::Vensters, "Vensters"),
+                            Weergave::Vensters => (Weergave::Tabbladen, "Tabbladen"),
+                        };
+                        if ui.add(egui::Button::new(label).min_size(egui::vec2(ui.available_width(), 26.0))).clicked() {
+                            self.weergave = andere;
+                        }
+                        if ui.add(egui::Button::new("Wallboard").min_size(egui::vec2(ui.available_width(), 26.0))).clicked() {
+                            self.wallboard = true;
+                        }
+                    }
+                });
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.add_space(2.0);
+                    if compact {
+                        if ui.button("»").on_hover_text("Navigatie uitklappen").clicked() {
+                            self.nav_compact = false;
+                        }
+                    } else {
+                        ui.horizontal(|ui| {
+                            for (val, label, tip) in [
+                                (crate::stijl::ThemaModus::Donker, "D", "Meldkamer-donker"),
+                                (crate::stijl::ThemaModus::Licht, "L", "Daglicht"),
+                                (crate::stijl::ThemaModus::Zachtgrijs, "G", "Zachtgrijs"),
+                                (crate::stijl::ThemaModus::Systeem, "S", "Volg systeemthema"),
+                            ] {
+                                let actief = self.thema_modus == val;
+                                let b = egui::Button::new(label)
+                                    .fill(if actief { p.accent_bg } else { Color32::TRANSPARENT })
+                                    .min_size(egui::vec2(26.0, 24.0));
+                                if ui.add(b).on_hover_text(tip).clicked() {
+                                    self.thema_modus = val;
+                                    crate::stijl::pas_thema_toe(ui.ctx(), val);
+                                }
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("«").on_hover_text("Navigatie inklappen").clicked() {
+                                    self.nav_compact = true;
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+    }
+
     fn kopbalk(&mut self, ui: &mut egui::Ui) {
+        let is_smal = crate::stijl::smal(ui.ctx());
         ui.horizontal_wrapped(|ui| {
             ui.heading(RichText::new("P2000").strong());
             let (kleur, tekst) = match &self.ws {
@@ -1436,49 +1604,45 @@ impl App {
             };
             stip(ui, kleur).on_hover_text("WebSocket /api/live");
             ui.label(tekst);
-            ui.separator();
-            match self.weergave {
-                Weergave::Tabbladen => {
-                    for (t, naam) in TABS {
-                        ui.selectable_value(&mut self.tab, t, naam);
+            if is_smal {
+                ui.separator();
+                match self.weergave {
+                    Weergave::Tabbladen => {
+                        for (t, naam) in TABS {
+                            ui.selectable_value(&mut self.tab, t, naam);
+                        }
                     }
-                }
-                Weergave::Vensters => {
-                    for (t, naam) in TABS {
-                        let mut open = self.vensters.contains(&t);
-                        if ui.toggle_value(&mut open, naam).changed() {
-                            self.vensters.retain(|v| *v != t);
-                            if open {
-                                self.vensters.push(t);
+                    Weergave::Vensters => {
+                        for (t, naam) in TABS {
+                            let mut open = self.vensters.contains(&t);
+                            if ui.toggle_value(&mut open, naam).changed() {
+                                self.vensters.retain(|v| *v != t);
+                                if open {
+                                    self.vensters.push(t);
+                                }
                             }
                         }
                     }
                 }
-            }
-            ui.separator();
-            let (andere, naam, uitleg) = match self.weergave {
-                Weergave::Tabbladen => (Weergave::Vensters, "🗗 Vensters", "Losse vensters naast elkaar"),
-                Weergave::Vensters => (Weergave::Tabbladen, "🗖 Tabbladen", "Eén scherm per tabblad"),
-            };
-            if ui.button(naam).on_hover_text(uitleg).clicked() {
-                self.weergave = andere;
-            }
-            if ui.button("📺 Wallboard").on_hover_text("Schermvullende weergave voor een wandscherm (narrowcasting)").clicked() {
-                self.wallboard = true;
-            }
-            let (volgende, icoon, uitleg) = match self.thema {
-                egui::ThemePreference::System => (egui::ThemePreference::Light, "💻", "Thema: volgt het systeem (klik: licht)"),
-                egui::ThemePreference::Light => (egui::ThemePreference::Dark, "☀", "Thema: licht (klik: donker)"),
-                egui::ThemePreference::Dark => (egui::ThemePreference::System, "🌙", "Thema: donker (klik: systeem)"),
-            };
-            if ui.button(icoon).on_hover_text(uitleg).clicked() {
-                self.thema = volgende;
-                ui.ctx().set_theme(volgende);
+                ui.separator();
+                let (volgende, icoon, uitleg) = match self.thema_modus {
+                    crate::stijl::ThemaModus::Systeem => (crate::stijl::ThemaModus::Licht, "S", "Thema: systeem (klik: licht)"),
+                    crate::stijl::ThemaModus::Licht => (crate::stijl::ThemaModus::Donker, "L", "Thema: licht (klik: donker)"),
+                    crate::stijl::ThemaModus::Donker => (crate::stijl::ThemaModus::Zachtgrijs, "D", "Thema: donker (klik: zachtgrijs)"),
+                    crate::stijl::ThemaModus::Zachtgrijs => (crate::stijl::ThemaModus::Systeem, "G", "Thema: zachtgrijs (klik: systeem)"),
+                };
+                if ui.button(icoon).on_hover_text(uitleg).clicked() {
+                    self.thema_modus = volgende;
+                    crate::stijl::pas_thema_toe(ui.ctx(), volgende);
+                }
+            } else {
+                ui.separator();
+                ui.label(RichText::new(TABS.iter().find(|t| t.0 == self.tab).map_or("", |t| t.1)).strong());
             }
             // Filters: op de telefoon een zwevend venster, op brede schermen een inklapbare zijbalk
             if self.weergave == Weergave::Tabbladen && matches!(self.tab, Tab::Live | Tab::Kaart | Tab::Tabel) {
                 ui.separator();
-                if smal(ui.ctx()) {
+                if is_smal {
                     ui.toggle_value(&mut self.filters_venster, "⚙ Filters");
                 } else {
                     let mut aan = !self.filters_dicht;
@@ -1834,7 +1998,8 @@ impl App {
                 let mut fill = ui.visuals().faint_bg_color;
                 if let Some(v) = vers {
                     fill = fill.lerp_to_gamma(vers_kleur(ui), v * 0.8);
-                    ui.ctx().request_repaint();
+                    // 4 fps volstaat voor een 30 s fade en spaart flink accu op telefoons
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
                 }
                 if sel {
                     fill = ui.visuals().selection.bg_fill.gamma_multiply(0.5);
@@ -1938,7 +2103,7 @@ impl App {
             if self.laden {
                 ui.spinner();
             } else if self.meldingen.is_empty() {
-                ui.label("Geen meldingen.");
+                crate::stijl::lege_staat(ui, "Geen meldingen", "Pas de filters aan of wacht op nieuwe P2000-oproepen.");
             } else if !self.alles_geladen && ui.button("Meer laden").clicked() {
                 klik = Some(String::new());
             }
@@ -1947,7 +2112,7 @@ impl App {
             open_popup(&mut self.popups, &m, a);
         }
         if gedeeld {
-            self.deel_tijd = Some(nu);
+            self.toasts.push(crate::stijl::Toast::info("Link gekopieerd — plak 'm in WhatsApp", nu));
         }
         if let Some(b) = bundel_open {
             self.open_bundel(ui.ctx(), b);
@@ -2092,6 +2257,11 @@ impl App {
         if self.buienradar && ui.input(|i| i.time) - self.radar_gehaald > 300.0 {
             self.haal_radar(ui.ctx());
         }
+        // Optionele mastenlaag pas ophalen als de gebruiker hem aanzet.
+        if self.masten_tonen && !self.masten_gehaald {
+            self.masten_gehaald = true;
+            self.haal(ui.ctx(), "/api/masten", Inbox::Masten);
+        }
         let mut klik = None;
         let nl = lon_lat(5.29, 52.13);
         let mut map = Map::new(Some(&mut self.tegels), &mut self.kaart, nl);
@@ -2103,6 +2273,7 @@ impl App {
         let map = map
             .with_plugin(Grenzen { laag: self.kaartlaag, nadruk: self.filter.regios.clone() })
             .with_plugin(Posten { lijnen })
+            .with_plugin(Masten { lijst: if self.masten_tonen { self.masten.clone() } else { Vec::new() } })
             .with_plugin(Helis { lijst: if self.helis_tonen { self.helis.clone() } else { Vec::new() } });
         // Warmtekaart vervangt de losse markers (anders te druk); anders de gewone markers.
         if self.warmtekaart {
@@ -2134,13 +2305,18 @@ impl App {
                             .on_hover_text("live via ADS-B; traumaheli's, politie en kustwacht als ze een transponder uitzenden");
                         ui.hyperlink_to(RichText::new("ADS-B: adsb.lol (ODbL)").small().weak(), "https://adsb.lol");
                     });
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut self.warmtekaart, RichText::new("🔥 warmtekaart").small())
                             .on_hover_text("dichtheid van de zichtbare meldingen als gekleurde waas");
                         ui.checkbox(&mut self.buienradar, RichText::new("🌧 buienradar").small())
                             .on_hover_text("neerslagradar (RainViewer) als overlay");
+                        ui.checkbox(&mut self.masten_tonen, RichText::new(format!("▲ masten ({})", self.masten.len())).small())
+                            .on_hover_text("optionele opstelpunten uit /api/masten (C2000/P2000 staat niet in het Antenneregister)");
                         ui.checkbox(&mut self.legenda, RichText::new("legenda").small()).on_hover_text("wat de iconen betekenen");
                     });
+                    if self.masten_tonen && self.masten_gehaald && self.masten.is_empty() {
+                        ui.label(RichText::new("Geen mastdata geladen op de server (zie docs/ZENDERANALYSE.md).").small().weak());
+                    }
                     if self.legenda {
                         ui.separator();
                         legenda(ui);
@@ -2239,8 +2415,17 @@ impl App {
         let mut kies_regio = None;
         let mut kies_incident = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.heading(format!("{} meldingen", s.totaal));
-            ui.add_space(6.0);
+            let p = crate::stijl::Palet::van(ui);
+            let a1 = s.per_prio.iter().find(|t| t.sleutel == "high").map_or(0, |t| t.aantal);
+            let per_uur = if s.uren > 0 { s.totaal as f32 / s.uren as f32 } else { 0.0 };
+            let online = self.nodes.values().filter(|n| n.serial_connected && leeftijd_s(&n.updated_at).is_some_and(|s| s < NODE_TIMEOUT_S)).count();
+            ui.horizontal_wrapped(|ui| {
+                crate::stijl::kpi_kaart(ui, "Meldingen", &s.totaal.to_string(), p.tekst, Some(&format!("{} uur", s.uren)));
+                crate::stijl::kpi_kaart(ui, "A1 / P1", &a1.to_string(), prio_kleur(Prio::High), Some("hoge spoed"));
+                crate::stijl::kpi_kaart(ui, "Gemiddeld", &format!("{per_uur:.1}"), p.accent, Some("per uur"));
+                crate::stijl::kpi_kaart(ui, "Ontvangers", &format!("{online}/{}", self.nodes.len()), p.groen, Some("online"));
+            });
+            ui.add_space(10.0);
             let max = s.per_discipline.iter().map(|t| t.aantal).max().unwrap_or(1).max(1);
             egui::Grid::new("per_discipline").num_columns(3).show(ui, |ui| {
                 for t in &s.per_discipline {
@@ -2367,13 +2552,27 @@ impl App {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(20));
         }
         ui.horizontal(|ui| {
-            ui.heading(format!("{} lopend", self.lopend.len()));
-            ui.label(RichText::new("laatste 30 min").weak());
+            crate::stijl::pagina_kop(ui, "Nu bezig", Some("incidenten met activiteit in de laatste 30 min"));
             if self.lopend_gehaald > f64::NEG_INFINITY && ui.small_button("↻").on_hover_text("nu verversen").clicked() {
                 self.haal_lopend(ui.ctx());
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(6.0);
+        {
+            let p = crate::stijl::Palet::van(ui);
+            let groot = self.lopend.iter().filter(|z| z.groot).count();
+            let multi = self.lopend.iter().filter(|z| z.disciplines.len() >= 2).count();
+            ui.horizontal_wrapped(|ui| {
+                crate::stijl::kpi_kaart(ui, "Lopend", &self.lopend.len().to_string(), p.tekst, Some("incidenten"));
+                crate::stijl::kpi_kaart(ui, "Grote inzet", &groot.to_string(), p.rood, Some("8+ capcodes / 3+ disc."));
+                crate::stijl::kpi_kaart(ui, "Multi-disc.", &multi.to_string(), p.accent, Some("2+ disciplines"));
+            });
+        }
+        ui.add_space(6.0);
+        if self.lopend.is_empty() {
+            crate::stijl::lege_staat(ui, "Rustig op dit moment", "Geen lopende incidenten in de laatste 30 minuten.");
+            return;
+        }
         // Grote inzetten eerst, daarbinnen nieuwste activiteit eerst (de lijst is al nieuwste-eerst).
         let mut volgorde: Vec<usize> = (0..self.lopend.len()).collect();
         volgorde.sort_by_key(|&i| !self.lopend[i].groot);
@@ -2858,6 +3057,10 @@ impl eframe::App for App {
             }
             ui.add_space(2.0);
         });
+        // Op brede schermen: SkirmTAK-stijl linker navigatiezijbalk (inklapbaar naar iconen).
+        if !crate::stijl::smal(ui.ctx()) {
+            self.nav_zijbalk(ui);
+        }
 
         match self.weergave {
             Weergave::Tabbladen => self.tabbladen(ui),
@@ -2886,22 +3089,9 @@ impl eframe::App for App {
         self.popups.retain(|p| p.open);
         self.bundelvensters(&ctx);
 
-        // Deel-bevestiging (kort)
-        if let Some(t) = self.deel_tijd {
-            let nu = ctx.input(|i| i.time);
-            if nu - t < 3.5 {
-                egui::Area::new(egui::Id::new("deel-toast"))
-                    .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -40.0))
-                    .show(&ctx, |ui| {
-                        egui::Frame::popup(ui.style()).show(ui, |ui| {
-                            ui.label(RichText::new("🔗 Link gekopieerd — plak 'm in WhatsApp").strong());
-                        });
-                    });
-                ctx.request_repaint();
-            } else {
-                self.deel_tijd = None;
-            }
-        }
+        // Korte meldingen onderin (SkirmTAK-stijl, zonder deprecated Id::new).
+        crate::stijl::toon_toasts(&ctx, &mut self.toasts);
+        self.deel_tijd = None;
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -2924,7 +3114,9 @@ impl eframe::App for App {
         eframe::set_value(storage, "wallboard_ticker_sec", &self.wallboard_ticker_sec);
         eframe::set_value(storage, "streams", &self.streams);
         eframe::set_value(storage, "query", &self.query.invoer);
-        eframe::set_value(storage, "thema", &self.thema);
+        eframe::set_value(storage, "thema_modus", &self.thema_modus);
+        eframe::set_value(storage, "nav_compact", &self.nav_compact);
+        eframe::set_value(storage, "masten_tonen", &self.masten_tonen);
         eframe::set_value(storage, "builder_vraag", &self.builder.vraag);
         eframe::set_value(storage, "builder_opgeslagen", &self.builder.opgeslagen);
     }
