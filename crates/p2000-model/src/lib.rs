@@ -160,7 +160,11 @@ pub fn classify(msg: &str) -> (&'static str, Prio) {
 /// Test- of proefoproep (`TESTOPROEP MOB`, `Wekelijks proefalarm ...`, `test`): geen incident.
 pub fn is_test(msg: &str) -> bool {
     let l = msg.trim().to_lowercase();
-    l.starts_with("testoproep") || l.contains("proefalarm") || l == "test" || l.starts_with("test ") || l.starts_with("test,")
+    l.starts_with("testoproep")
+        || l.starts_with("testmelding")
+        || ["proefalarm", "oefalarm", "systeemtest", "oproep mob"].iter().any(|w| l.contains(w))
+        || l == "test"
+        || ["test ", "test,", "test!", "test:", "test."].iter().any(|p| l.starts_with(p))
 }
 
 impl Prio {
@@ -186,6 +190,9 @@ mod tests {
         assert_eq!(classify("SPOED AMBU"), ("ambulance", Prio::High));
         assert_eq!(classify("afd Chir."), ("onbekend", Prio::Unknown));
         assert!(is_test("TESTOPROEP MOB") && is_test("Test, goede dienst") && is_test("Wekelijks proefalarm Veiligheidsregio Hollands Midden."));
+        assert!(is_test("Test!") && is_test("Testmelding kazerne Ergens"));
+        assert!(is_test("P 2 BXX-01 (GRIP 1) (Systeemtest)"));
+        assert!(is_test("Oefalarm ochtend brandweer Ergens") && is_test("?STOPROEP MOB"));
         assert!(!is_test("A1 Testelt") && !is_test("P 2 Brandmelding Testweg Ergens"));
     }
 }

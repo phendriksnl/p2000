@@ -1,0 +1,41 @@
+# scripts/llm: regels voor de soort incident toetsen met een taalmodel
+
+Gereedschap om `crates/p2000-model/src/incident.rs` te verbeteren. Een open taalmodel achter een OpenAI-compatibel
+endpoint (bijvoorbeeld vLLM op een gehuurde GPU) deelt unieke meldingsteksten in. Daarna vergelijk je dat met de
+regels: waar is het model het oneens, en welke teksten vallen buiten de regels? Het model draait **niet** in de live
+keten; het is een zoeklicht voor nieuwe zoekwoorden en fouten.
+
+| Bestand | Wat |
+|---|---|
+| `soortpy.py` | Python-nabootsing van `soort()`/`is_test()`: leest de lijsten `SOORTEN` en `VANGNET` uit `incident.rs` |
+| `labels.py` | stuurt teksten naar het endpoint (gestructureerde JSON-uitvoer: soort, zekerheid, beschadigd, voorstel); hervatbaar |
+| `vergelijk.py` | zet regel tegenover model, gewogen met het aantal meldingen per tekst |
+
+## Werkwijze
+
+1. **Export** (lokaal, nooit in git): alle meldingen als JSON (`tekst`, `discipline`, `incident`, `locatie.precisie`)
+   via de alleen-lezen databasegebruiker. Ontdubbel op tekst, met lange getallen (ritnummers, capcodes) vervangen door
+   `#`. Schrijf JSONL met `{"i", "tekst", "discipline", "n", "regel"}`, waarbij `regel` de uitkomst van `soortpy` is.
+2. **Endpoint**: bijvoorbeeld een pod met `vllm/vllm-openai` en een kwantiseerd model van rond de 14B
+   (`--max-model-len 2048 --enable-prefix-caching`). Gebruik een willekeurige sleutel in `VLLM_API_KEY`, een minimale
+   CUDA-versie die past bij de image, en een automatische stoptijd.
+3. **Labelen**:
+
+   ```sh
+   VLLM_API_KEY=... python3 labels.py --url https://<endpoint>/v1 --model <model> invoer.jsonl uit.jsonl
+   ```
+
+   De Runpod-proxy weigert de standaard-User-Agent van urllib (403) en verwerkt maar ongeveer 5 tot 7 verzoeken
+   tegelijk. Reken op ongeveer 7 teksten per seconde via de proxy, en kies dus vooral teksten zonder regel-soort plus
+   een steekproef van de rest.
+4. **Vergelijken**: `python3 vergelijk.py invoer.jsonl uit.jsonl`. Lees de verschillen en zet wat klopt als regel
+   in `incident.rs`, met een verzonnen testgeval. Verhoog daarna `KENMERK_VERSIE` in `crates/p2000-web/src/db.rs`.
+
+## Let op
+
+- Geen echte meldingen in git (zie `CLAUDE.md`, regel 3): export, invoer en uitvoer blijven buiten de repo, en
+  pod en eventueel volume worden na afloop verwijderd.
+- `soortpy.py` leest de Rust-bron met een reguliere expressie. Andere opmaak (een item over meerdere regels) kan dat
+  breken; controleer na elke wijziging dat `lijst()` evenveel soorten vindt als er in `incident.rs` staan.
+- De repo is niet opgemaakt met de standaardinstellingen van rustfmt: `cargo fmt` over de workspace herschrijft
+  tientallen bestanden. Houd de bestaande compacte stijl (regels tot 120 tekens) aan.

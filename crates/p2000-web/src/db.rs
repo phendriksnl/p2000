@@ -92,7 +92,7 @@ const VELDEN: &str =
 
 /// Versie van de afgeleide kenmerken (`regio`, `test`). Ophogen als de heuristiek verandert: `aanvullen`
 /// rekent dan alle meldingen opnieuw door.
-const KENMERK_VERSIE: i64 = 6;
+const KENMERK_VERSIE: i64 = 7;
 
 /// Afgeleide kenmerken, zoals ze bij een melding opgeslagen worden: eenheden (capcode.nl), regio (uit de tekst,
 /// anders uit de capcodes; niet bij testoproepen) en test. `discipline` alleen als die nog onbekend was en de
