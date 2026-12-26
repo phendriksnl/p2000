@@ -1174,24 +1174,33 @@ impl Plugin for Masten {
         let mast_idx = crate::iconen::index("mast");
         let painter = ui.painter().with_clip_rect(response.rect);
         let muis = response.hover_pos();
-        let toon_labels = memory.zoom() >= 12.0;
+        let zoom = memory.zoom();
+        let toon_labels = zoom >= 12.0;
+        let stip_modus = zoom < 9.5;
         let schijf = Color32::from_rgb(0x1f, 0x29, 0x33);
         let ring = Color32::from_rgb(0xf2, 0xa5, 0x41);
-        let straal = if memory.zoom() >= 11.0 { 11.5 } else { 8.5 };
+        let straal = if zoom >= 11.5 { 11.5 } else { 8.5 };
         for m in &self.lijst {
             let p = projector.project(lon_lat(m.lon, m.lat)).to_pos2();
             if !response.rect.expand(24.0).contains(p) {
                 continue;
             }
-            // Donkere schijf met amber rand en eigen zendmast-icoon (vakwerkmast + radiogolven)
-            painter.circle(p, straal, schijf, Stroke::new(1.6, ring));
-            crate::iconen::teken(&painter, &tex, mast_idx, egui::Rect::from_center_size(p, egui::vec2(straal * 1.45, straal * 1.45)), Color32::WHITE);
-            let hover = muis.is_some_and(|mu| mu.distance(p) < straal + 4.0);
+            let hover = if stip_modus {
+                // Uitgezoomd: rustige stippen i.p.v. 608 grote schijven door elkaar
+                painter.circle(p, 3.2, ring, Stroke::new(0.8, Color32::from_black_alpha(180)));
+                muis.is_some_and(|mu| mu.distance(p) < 7.0)
+            } else {
+                // Donkere schijf met amber rand en eigen zendmast-icoon (vakwerkmast + radiogolven)
+                painter.circle(p, straal, schijf, Stroke::new(1.6, ring));
+                crate::iconen::teken(&painter, &tex, mast_idx, egui::Rect::from_center_size(p, egui::vec2(straal * 1.45, straal * 1.45)), Color32::WHITE);
+                muis.is_some_and(|mu| mu.distance(p) < straal + 4.0)
+            };
             if toon_labels || hover {
                 let h = m.hoogte_m.map(|v| format!(" · {v:.0} m")).unwrap_or_default();
                 let s = if m.soort.is_empty() { String::new() } else { format!(" ({})", m.soort) };
                 let tekst = format!("{}{h}{s}", m.naam);
-                let pos = p + egui::vec2(straal + 4.0, -7.0);
+                let dx = if stip_modus { 6.0 } else { straal + 4.0 };
+                let pos = p + egui::vec2(dx, -7.0);
                 let g = painter.layout_no_wrap(tekst, egui::FontId::proportional(11.0), Color32::WHITE);
                 painter.rect_filled(egui::Rect::from_min_size(pos, g.size()).expand(2.0), 3.0, Color32::from_black_alpha(185));
                 painter.galley(pos, g, Color32::WHITE);
@@ -1715,12 +1724,33 @@ impl App {
             // Filters: op de telefoon een zwevend venster, op brede schermen een inklapbare zijbalk
             if self.weergave == Weergave::Tabbladen && matches!(self.tab, Tab::Live | Tab::Kaart | Tab::Tabel) {
                 ui.separator();
-                if is_smal {
-                    ui.toggle_value(&mut self.filters_venster, "⚙ Filters");
-                } else {
-                    let mut aan = !self.filters_dicht;
-                    if ui.toggle_value(&mut aan, "⚙ Filters").on_hover_text("filterzijbalk tonen/verbergen").changed() {
-                        self.filters_dicht = !aan;
+                let p = crate::stijl::Palet::van(ui);
+                let actief = if is_smal { self.filters_venster } else { !self.filters_dicht };
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(72.0, 24.0), egui::Sense::click());
+                let bg = if actief { p.accent_bg } else if resp.hovered() { p.vlak2 } else { Color32::TRANSPARENT };
+                let rand = if actief { Stroke::new(1.0, p.accent) } else { Stroke::new(1.0, p.rand) };
+                let fg = if actief { p.accent } else { p.tekst };
+                ui.painter().rect(rect, 6.0, bg, rand, egui::StrokeKind::Inside);
+                let tex = crate::iconen::textuur(ui.ctx());
+                crate::iconen::teken(
+                    ui.painter(),
+                    &tex,
+                    crate::iconen::index("ui-filter"),
+                    egui::Rect::from_center_size(egui::pos2(rect.left() + 13.0, rect.center().y), egui::vec2(14.0, 14.0)),
+                    fg,
+                );
+                ui.painter().text(
+                    egui::pos2(rect.left() + 25.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    "Filters",
+                    egui::FontId::proportional(12.5),
+                    fg,
+                );
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("filterzijbalk tonen/verbergen").clicked() {
+                    if is_smal {
+                        self.filters_venster = !self.filters_venster;
+                    } else {
+                        self.filters_dicht = !self.filters_dicht;
                     }
                 }
             }
@@ -2105,7 +2135,19 @@ impl App {
                                     badge(ui, m.prio.as_str(), prio_kleur(m.prio));
                                 }
                                 if let Some(a) = adres(&m.tekst) {
-                                    if ui.small_button("🗺").on_hover_text(format!("kaart: {}", a.tekst())).clicked() {
+                                    let tex = crate::iconen::textuur(ui.ctx());
+                                    let (r, resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                                    if resp.hovered() {
+                                        ui.painter().rect_filled(r, 4.0, p.vlak2);
+                                    }
+                                    crate::iconen::teken(
+                                        ui.painter(),
+                                        &tex,
+                                        crate::iconen::index("ui-kaartpin"),
+                                        r.shrink(2.0),
+                                        p.accent,
+                                    );
+                                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("kaart: {}", a.tekst())).clicked() {
                                         popup = Some((m.clone(), a));
                                     }
                                 }
@@ -2132,7 +2174,24 @@ impl App {
                                 if let Some(z) = &m.ziekenhuis {
                                     ui.label(RichText::new(format!("→ {z}")).small()).on_hover_text("bestemming (ziekenhuis)");
                                 }
-                                if ui.small_button("🔗 deel").on_hover_text("deel deze melding (link met kaartje)").clicked() {
+                                let tex = crate::iconen::textuur(ui.ctx());
+                                let (r, resp) = ui.allocate_exact_size(egui::vec2(46.0, 18.0), egui::Sense::click());
+                                ui.painter().rect(r, 4.0, if resp.hovered() { p.accent_bg } else { p.vlak2 }, Stroke::new(0.8, p.rand), egui::StrokeKind::Inside);
+                                crate::iconen::teken(
+                                    ui.painter(),
+                                    &tex,
+                                    crate::iconen::index("ui-deel"),
+                                    egui::Rect::from_center_size(egui::pos2(r.left() + 10.0, r.center().y), egui::vec2(11.0, 11.0)),
+                                    p.zacht,
+                                );
+                                ui.painter().text(
+                                    egui::pos2(r.left() + 19.0, r.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    "deel",
+                                    egui::FontId::proportional(11.0),
+                                    p.tekst,
+                                );
+                                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("deel deze melding (link met kaartje)").clicked() {
                                     deel_link(ui.ctx(), &format!("{}/melding/{}", self.basis, m.id));
                                     gedeeld = true;
                                 }
@@ -2391,9 +2450,19 @@ impl App {
                             }
                             if !self.kaart_paneel_open {
                                 ui.separator();
-                                ui.checkbox(&mut self.masten_tonen, RichText::new(format!("▲ {}", self.masten.len())).small())
+                                let tex = crate::iconen::textuur(ui.ctx());
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                                crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("mast"), r, p.accent);
+                                let mast_lbl = if self.masten_gehaald {
+                                    format!("{}", self.masten.len())
+                                } else {
+                                    "masten".to_string()
+                                };
+                                ui.checkbox(&mut self.masten_tonen, RichText::new(mast_lbl).small())
                                     .on_hover_text("opstelpunten / masten tonen");
-                                ui.checkbox(&mut self.helis_tonen, RichText::new(format!("🚁 {}", self.helis.len())).small())
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                                crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("heli"), r, p.tekst);
+                                ui.checkbox(&mut self.helis_tonen, RichText::new(format!("{}", self.helis.len())).small())
                                     .on_hover_text("live helikopters (ADS-B)");
                             }
                         });
@@ -2415,16 +2484,31 @@ impl App {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut self.helis_tonen, RichText::new(format!("🚁 helikopters ({})", self.helis.len())).small())
+                                let tex = crate::iconen::textuur(ui.ctx());
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                                crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("heli"), r, p.tekst);
+                                ui.checkbox(&mut self.helis_tonen, RichText::new(format!("helikopters ({})", self.helis.len())).small())
                                     .on_hover_text("live via ADS-B; traumaheli's, politie en kustwacht als ze een transponder uitzenden");
                                 ui.hyperlink_to(RichText::new("ADS-B: adsb.lol (ODbL)").small().weak(), "https://adsb.lol");
                             });
                             ui.horizontal_wrapped(|ui| {
-                                ui.checkbox(&mut self.warmtekaart, RichText::new("🔥 warmtekaart").small())
+                                let tex = crate::iconen::textuur(ui.ctx());
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                                crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("ui-warmte"), r, p.rood);
+                                ui.checkbox(&mut self.warmtekaart, RichText::new("warmtekaart").small())
                                     .on_hover_text("dichtheid van de zichtbare meldingen als gekleurde waas");
-                                ui.checkbox(&mut self.buienradar, RichText::new("🌧 buienradar").small())
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                                crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("ui-regen"), r, p.tekst);
+                                ui.checkbox(&mut self.buienradar, RichText::new("buienradar").small())
                                     .on_hover_text("neerslagradar (RainViewer) als overlay");
-                                ui.checkbox(&mut self.masten_tonen, RichText::new(format!("▲ masten ({})", self.masten.len())).small())
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                                crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("mast"), r, p.accent);
+                                let mast_lbl = if self.masten_gehaald {
+                                    format!("masten ({})", self.masten.len())
+                                } else {
+                                    "masten".to_string()
+                                };
+                                ui.checkbox(&mut self.masten_tonen, RichText::new(mast_lbl).small())
                                     .on_hover_text("optionele opstelpunten uit /api/masten (C2000/P2000 staat niet in het Antenneregister)");
                                 ui.checkbox(&mut self.legenda, RichText::new("legenda").small()).on_hover_text("wat de iconen betekenen");
                             });

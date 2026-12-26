@@ -7,12 +7,13 @@
 use egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Shape, Stroke, TextureHandle};
 
 /// Namen in de volgorde van de atlas (alfabetisch, zoals de bestandsnamen).
-pub const ICONEN: [&str; 50] = [
+pub const ICONEN: [&str; 55] = [
     "alarm", "ambulance", "autovlam", "bliksem", "botsing", "brancard", "brug", "co", "contact", "dier", "druppel",
     "gebouw", "gevaar", "geweld", "golf", "grip", "hart", "heli", "herbezetting", "huisvlam", "kegel", "lift", "mast",
     "melder", "moersleutel", "nav-api", "nav-kaart", "nav-lopend", "nav-meldingen", "nav-query", "nav-stats",
     "nav-tabel", "oefening", "oog", "personen", "punt", "rook", "schild", "schip", "slot", "snel", "stank",
-    "thema-donker", "thema-grijs", "thema-licht", "thema-systeem", "trein", "vergrootglas", "vlag", "vlam",
+    "thema-donker", "thema-grijs", "thema-licht", "thema-systeem", "trein", "ui-deel", "ui-filter", "ui-kaartpin",
+    "ui-regen", "ui-warmte", "vergrootglas", "vlag", "vlam",
 ];
 const PER_RIJ: usize = 8;
 const ATLAS: &[u8] = include_bytes!("iconen.png");
@@ -228,9 +229,9 @@ mod tests {
         }
         assert_eq!(naam_voor(None), "punt");
         assert_eq!(index("vlam"), ICONEN.len() - 1);
-        // Elk icoon in de atlas wordt gebruikt (behalve de stip, mast en UI-iconen voor navigatie/thema)
+        // Elk icoon in de atlas wordt gebruikt (behalve de stip, mast en UI-iconen voor navigatie/thema/knoppen)
         for i in ICONEN {
-            let ui_icoon = i == "punt" || i == "mast" || i.starts_with("nav-") || i.starts_with("thema-");
+            let ui_icoon = i == "punt" || i == "mast" || i.starts_with("nav-") || i.starts_with("thema-") || i.starts_with("ui-");
             assert!(ui_icoon || p2000_model::incident::soorten().any(|(c, _)| naam_voor(Some(c)) == i), "{i} ongebruikt");
         }
     }
