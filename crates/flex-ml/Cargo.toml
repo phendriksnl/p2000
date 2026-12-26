@@ -1,0 +1,9 @@
+[package]
+name = "flex-ml"
+description = "Zero-dependency inferentie voor FlexDemodNet-v1 (float32 en int8 TinyML) zonder runtime-afhankelijkheden"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+# Bewust zonder externe afhankelijkheden (net als `flex` en `flex-dsp`).
+[dependencies]

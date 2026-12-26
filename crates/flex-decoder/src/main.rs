@@ -21,14 +21,18 @@ mod zenoh_uit;
 
 use flex::Bericht;
 use flex::dedup::Ontdubbelaar;
-use flex::frame::Framelaag;
+use flex::frame::{DATA_BITS, DATA_START, Framelaag, NA_SYNC1};
 use flex::multimon::{Fout, parse_regel};
 use flex_dsp::framesync::{FrameZoeker, RuweFrame};
 use flex_dsp::{C32, IQ_FS, Instelling, Ontvanger};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zenoh_uit::Zenoh;
+
+const SPS: usize = 16;
+const IQ_HIST: usize = 1 << 17;
 
 const HULP: &str = "\
 flex-decoder: FLEX-berichten -> JSON-regels (stdout)
@@ -47,6 +51,8 @@ Gebruik: flex-decoder [opties] < invoer
   --verschuiving HZ    plaats van het signaal t.o.v. de afstemfrequentie bij cu8 (standaard 0)
   --start UNIX         tijd van de eerste sample (cs16/cu8 uit een bestand; zie start_unix in de .json);
                        received_at wordt dan start + samplenummer / samplerate in plaats van de klok
+  --demod SOORT        klassiek (standaard) of ml (FlexDemodNet via --ml-model, gevolgd door Chase-II)
+  --ml-model MAP       map met model.bin + model.json (of model_int8.*); nodig bij --demod ml
   --frames             per frame een regel statistiek naar stderr (cyclus.frame, woorden goed/fout,
                        gecorrigeerde bits, niveau)
 ";
@@ -58,6 +64,8 @@ struct Opties {
     fs: u32,
     verschuiving: f64,
     start: Option<f64>,
+    demod: String,
+    ml_model: Option<PathBuf>,
     frames: bool,
     zenoh: Vec<String>,
     prefix: String,
@@ -72,6 +80,8 @@ fn lees_opties() -> Result<Opties, String> {
         fs: 1_024_000,
         verschuiving: 0.0,
         start: None,
+        demod: "klassiek".into(),
+        ml_model: None,
         frames: false,
         zenoh: Vec::new(),
         prefix: "p2000".into(),
@@ -96,6 +106,8 @@ fn lees_opties() -> Result<Opties, String> {
                     .map_err(|e| format!("--verschuiving: {e}"))?
             }
             "--start" => o.start = Some(waarde()?.parse().map_err(|e| format!("--start: {e}"))?),
+            "--demod" => o.demod = waarde()?,
+            "--ml-model" => o.ml_model = Some(PathBuf::from(waarde()?)),
             "--frames" => o.frames = true,
             "-h" | "--help" => {
                 print!("{HULP}");
@@ -106,6 +118,12 @@ fn lees_opties() -> Result<Opties, String> {
     }
     if !matches!(o.invoer.as_str(), "multimon" | "cs16" | "cu8" | "json") {
         return Err(format!("onbekende invoer {:?}", o.invoer));
+    }
+    if !matches!(o.demod.as_str(), "klassiek" | "ml") {
+        return Err(format!("onbekende --demod {:?} (kies klassiek of ml)", o.demod));
+    }
+    if o.demod == "ml" && o.ml_model.is_none() {
+        return Err("--demod ml vereist --ml-model MAP".into());
     }
     Ok(o)
 }
@@ -237,6 +255,20 @@ fn iq(o: &Opties, s: &mut Schrijver) -> io::Result<()> {
         None
     };
     let mut zoeker = FrameZoeker::new();
+    let ml_model = if o.demod == "ml" {
+        let pad = o.ml_model.as_deref().ok_or_else(|| io::Error::other("--ml-model ontbreekt"))?;
+        let m = flex_ml::Model::laad_map(pad).map_err(io::Error::other)?;
+        eprintln!("flex-decoder: ML-demodulator geladen (kanalen={}, sps={})", m.kanalen, m.sps);
+        Some(m)
+    } else {
+        None
+    };
+    let mut iq_hist = if ml_model.is_some() {
+        vec![C32::NUL; IQ_HIST]
+    } else {
+        Vec::new()
+    };
+    let mut iq_totaal = 0u64;
     let mut laag = Framelaag::new();
     let mut frames: Vec<RuweFrame> = Vec::new();
     let mut basis: Vec<C32> = Vec::new();
@@ -266,10 +298,41 @@ fn iq(o: &Opties, s: &mut Schrijver) -> io::Result<()> {
             }
             rest.drain(..heel);
         }
+        if !iq_hist.is_empty() {
+            for &c in &basis {
+                iq_hist[(iq_totaal as usize) & (IQ_HIST - 1)] = c;
+                iq_totaal += 1;
+            }
+        }
         frames.clear();
         zoeker.verwerk(&basis, &mut frames);
         for f in &frames {
-            let u = laag.verwerk(f.code, &f.zacht);
+            let mut zacht_ml: Option<Vec<f32>> = None;
+            if let Some(m) = ml_model.as_ref()
+                && f.zacht.len() >= NA_SYNC1
+                && let Some(start) = f.sample.checked_add((DATA_START * SPS + 1) as u64)
+            {
+                let n_samp = DATA_BITS * SPS;
+                if let Some(eind) = start.checked_add(n_samp as u64)
+                    && eind <= iq_totaal
+                    && iq_totaal - start <= IQ_HIST as u64
+                {
+                    let mut iq = Vec::with_capacity(n_samp);
+                    for k in start..eind {
+                        let c = iq_hist[(k as usize) & (IQ_HIST - 1)];
+                        let im = if f.omgekeerd { -c.im } else { c.im };
+                        iq.push((c.re, im));
+                    }
+                    let logits = m.verwerk(&iq);
+                    if logits.len() == DATA_BITS {
+                        let mut z = f.zacht.clone();
+                        z[DATA_START..NA_SYNC1].copy_from_slice(&logits);
+                        zacht_ml = Some(z);
+                    }
+                }
+            }
+            let zacht_ref = zacht_ml.as_deref().unwrap_or(&f.zacht);
+            let u = laag.verwerk(f.code, zacht_ref);
             let tijd = match o.start {
                 Some(t) => UNIX_EPOCH + Duration::from_secs_f64(t + f.sample as f64 / IQ_FS as f64),
                 None => SystemTime::now(),
@@ -328,7 +391,7 @@ fn status(o: &Opties, s: &Schrijver, t: &Totaal) -> Value {
         "serial_connected": true,
         "messages_total": s.geschreven,
         "updated_at": uitvoer::rfc3339_utc(SystemTime::now()),
-        "decoder": { "soort": "flex-decoder", "invoer": o.invoer },
+        "decoder": { "soort": "flex-decoder", "invoer": o.invoer, "demod": o.demod },
         "frames": { "syncs": t.syncs, "fiw": t.fiw, "woorden_goed": t.goed, "woorden_fout": t.fout },
     })
 }

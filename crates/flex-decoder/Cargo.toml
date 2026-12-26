@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 flex = { path = "../flex" }
 flex-dsp = { path = "../flex-dsp" }
+flex-ml = { path = "../flex-ml" }
 serde_json.workspace = true
 # discipline/prio in de payload (zoals p2000coremp135); licht: alleen serde
 p2000-model.workspace = true
