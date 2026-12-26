@@ -6,6 +6,12 @@
 <title>P2000 — Live alarmeringen voor Nederland</title>
 <meta name="description" content="Open, snelle P2000-monitor en kaart voor Nederland: eigen ontvangers, iconografie, wind & rookpluim, query builder, replay, RSS en Android-app.">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
+<script>
+// Oude app-bookmarks (`/#kaart`, `/#meldingen`, `/#melding=...`, enz.) direct doorsturen naar `/app/`.
+if (location.hash && !/^#(functies|lagen|live)$/.test(location.hash)) {
+  location.replace('/app/' + location.hash);
+}
+</script>
 <style>
 :root {
   --bg: #0c1222;
@@ -165,13 +171,13 @@ footer a:hover { color: var(--goud); }
 <header>
   <div class="wrap">
     <nav>
-      <a class="merk" href="/site.html"><span class="stip"></span>P2000</a>
+      <a class="merk" href="/"><span class="stip"></span>P2000</a>
       <div class="nav-links">
         <a class="hide-sm" href="#functies">Functies</a>
         <a class="hide-sm" href="#lagen">Kaartlagen</a>
         <a class="hide-sm" href="#live">Live</a>
         <a class="hide-sm" href="/android.html">Android</a>
-        <a class="btn primair klein" href="/">Open de app →</a>
+        <a class="btn primair klein" href="/app/">Open de app →</a>
       </div>
     </nav>
   </div>
@@ -183,8 +189,8 @@ footer a:hover { color: var(--goud); }
     <h1>Alle P2000-alarmeringen in één snelle, open interface.</h1>
     <p class="lead">Gebouwd in Rust en WebAssembly. Eigen kaarticonografie, windstroomlijnen en rookpluim-kegels, snelle full-text zoekindex, Query Builder, replay en een native Android-app met pushmeldingen.</p>
     <div class="acties">
-      <a class="btn primair" href="/">Open live web-app</a>
-      <a class="btn" href="/#kaart">Direct naar de kaart</a>
+      <a class="btn primair" href="/app/">Open live web-app</a>
+      <a class="btn" href="/app/#kaart">Direct naar de kaart</a>
       <a class="btn" href="/android.html">Download Android-APK</a>
     </div>
 
@@ -256,7 +262,7 @@ footer a:hover { color: var(--goud); }
 <footer class="wrap">
   <div>P2000 — open hobbyproject · Rust, SurrealDB, egui/WASM &amp; PDOK</div>
   <div style="display:flex;gap:16px">
-    <a href="/#api">API</a>
+    <a href="/app/#api">API</a>
     <a href="/android.html">Android</a>
     <a href="https://github.com/phendriksnl/p2000">GitHub</a>
   </div>

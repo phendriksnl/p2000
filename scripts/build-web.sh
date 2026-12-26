@@ -25,7 +25,10 @@ if command -v brotli >/dev/null; then
 else
   echo "let op: geen brotli, geen vooraf gecomprimeerde wasm/js" >&2
 fi
-cp crates/p2000-ui/web/index.html crates/p2000-ui/web/manifest.json crates/p2000-ui/web/sw.js \
+cp crates/p2000-ui/web/site.html dist/web/index.html
+mkdir -p dist/web/app
+cp crates/p2000-ui/web/index.html dist/web/app/index.html
+cp crates/p2000-ui/web/manifest.json crates/p2000-ui/web/sw.js \
    crates/p2000-ui/web/icon.svg crates/p2000-ui/web/icon-192.png crates/p2000-ui/web/icon-512.png \
    crates/p2000-ui/web/apple-touch-icon.png crates/p2000-ui/web/android.html crates/p2000-ui/web/site.html dist/web/
 ls -la dist/web
