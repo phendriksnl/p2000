@@ -198,21 +198,36 @@ pub async fn ingest(db: &Db, m: &Message) -> Result<()> {
         // Verminkte of afgekapte kopie van hetzelfde bericht (zelfde venster, gedeelde capcode), zie samenvoegen.rs
         let kandidaten: Vec<Value> = db
             .query(format!(
-                "SELECT {VELDEN} FROM melding WHERE tijd > <datetime>$van AND tijd < <datetime>$tot AND capcodes CONTAINSANY $caps LIMIT 20"
+                "SELECT {VELDEN}, math::abs(time::unix(tijd) - time::unix(<datetime>$t)) AS dt FROM melding WHERE tijd > <datetime>$van AND tijd < <datetime>$tot AND capcodes CONTAINSANY $caps LIMIT 20"
             ))
             .bind(("van", van))
             .bind(("tot", tot))
             .bind(("caps", m.page.capcodes.clone()))
+            .bind(("t", tijd.to_rfc3339()))
             .await?
             .take(0)?;
-        bestaand = kandidaten
+        // Dichtstbijzijnde kopie; binnen een paar seconden (zelfde frame) geldt de ruimere regel voor verminkte tekst
+        let mut passend: Vec<(i64, Value)> = kandidaten
             .into_iter()
-            .filter(|k| {
+            .filter_map(|k| {
                 let kb = k["beschadigd"].as_bool().unwrap_or(false);
-                samenvoegen::zelfde_bericht(k["tekst"].as_str().unwrap_or_default(), kb, tekst, beschadigd)
+                let kt = k["tekst"].as_str().unwrap_or_default();
+                let dt = k["dt"].as_i64().unwrap_or(i64::MAX);
+                let zelfde = if dt <= samenvoegen::NABIJ_SECONDEN {
+                    samenvoegen::zelfde_uitzending(kt, kb, tekst, beschadigd)
+                } else {
+                    samenvoegen::zelfde_bericht(kt, kb, tekst, beschadigd)
+                };
+                zelfde.then_some((dt, k))
             })
-            .take(1)
             .collect();
+        passend.sort_by_key(|(dt, _)| *dt);
+        bestaand = passend.into_iter().take(1).map(|(_, mut k)| {
+            if let Some(o) = k.as_object_mut() {
+                o.remove("dt");
+            }
+            k
+        }).collect();
     }
 
     if let Some(b) = bestaand.into_iter().next() {
@@ -922,6 +937,14 @@ mod tests {
         let teksten: Vec<_> = r.iter().map(|m| m.tekst.as_str()).collect();
         assert_eq!(teksten, ["P 1 123457 Letsel Kerkstraat Ergens", schoon], "{teksten:?}");
         assert_eq!(r[1].nodes, vec!["core", "zolder"]);
+        // Zelfde frame (2 s), T-Echo zwaar verminkt met een bitfout in het ritnummer: toch één melding, schone tekst
+        ingest(&db, &bericht("core", "2026-10-30T11:30:00+01:00", "B1 Erg?n# rit: 220232", vec![505050], -100.0)).await?;
+        ingest(&db, &bericht("sdr-bee", "2026-10-30T11:30:02+01:00", "B1 Ergens rit: 220233", vec![505050], -99.0)).await?;
+        // 20 s later en schoon tegen verminkt: weer streng, dus een eigen melding
+        ingest(&db, &bericht("core", "2026-10-30T11:30:22+01:00", "B1 Erg?n# rit: 220234", vec![505050], -100.0)).await?;
+        let r = meldingen(&db, &Filter { capcode: Some(505050), ..Default::default() }).await?;
+        let teksten: Vec<_> = r.iter().map(|m| m.tekst.as_str()).collect();
+        assert_eq!(teksten, ["B1 Erg?n# rit: 220234", "B1 Ergens rit: 220233"], "{teksten:?}");
         Ok(())
     }
 }

@@ -67,6 +67,19 @@ pub fn zelfde_bericht(a: &str, a_beschadigd: bool, b: &str, b_beschadigd: bool) 
     (verminkt(a, a_beschadigd) || verminkt(b, b_beschadigd)) && gelijkenis(a, b) >= 0.8
 }
 
+/// Zelfde frame, andere ontvanger: binnen [`NABIJ`] met een gedeelde capcode is het in FLEX vrijwel zeker dezelfde
+/// uitzending. Is precies één kopie verminkt (bitfouten), dan horen ze bij elkaar, ook als een bitfout een ritnummer
+/// tegenstrijdig maakte of de tekst zwaar beschadigd is. Twee schone teksten blijven via [`zelfde_bericht`] gaan:
+/// twee echte berichten aan dezelfde capcode in hetzelfde frame komen voor.
+pub fn zelfde_uitzending(a: &str, a_beschadigd: bool, b: &str, b_beschadigd: bool) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    zelfde_bericht(a, a_beschadigd, b, b_beschadigd)
+        || (verminkt(a, a_beschadigd) != verminkt(b, b_beschadigd) && gelijkenis(a, b) >= 0.3)
+}
+
+/// Maximaal tijdverschil voor [`zelfde_uitzending`] (ontvangers lopen een paar seconden uit elkaar).
+pub const NABIJ_SECONDEN: i64 = 8;
+
 /// Is de nieuwe tekst beter dan de bestaande? Schoon gaat voor verminkt, daarna de langste (minder afgekapt).
 pub fn nieuw_beter(bestaand: &str, bestaand_beschadigd: bool, nieuw: &str, nieuw_beschadigd: bool) -> bool {
     match (verminkt(bestaand, bestaand_beschadigd), verminkt(nieuw, nieuw_beschadigd)) {
@@ -95,6 +108,17 @@ mod tests {
         assert!(!zelfde_bericht("A1 Ergens", false, "A1 Ergens 118884", false));
         // Zonder verminking is alleen gelijkenis niet genoeg
         assert!(!zelfde_bericht("A1 Mulderstraat Ergens", false, "A1 Molenstraat Ergens", false));
+    }
+
+    #[test]
+    fn zelfde_uitzending_herstelt_zware_verminking() {
+        // bitfout in het ritnummer: los gezien tegenstrijdig, in hetzelfde frame dezelfde uitzending
+        assert!(!zelfde_bericht("B1 Ergens rit: 220232", true, "B1 Ergens rit: 220233", false));
+        assert!(zelfde_uitzending("B1 Ergens rit: 220232", true, "B1 Ergens rit: 220233", false));
+        assert!(zelfde_uitzending("A2 ?r#e^s Kerk?r 12", true, "A2 Ergens Kerkstraat 12345", false));
+        // twee schone, verschillende berichten blijven apart; onzin zonder overeenkomst ook
+        assert!(!zelfde_uitzending("A1 Ergens rit: 206284", false, "A2 Ergens rit: 206285", false));
+        assert!(!zelfde_uitzending("??##^^", true, "P 1 Brand woning Dorpsstraat Ergens", false));
     }
 
     #[test]
