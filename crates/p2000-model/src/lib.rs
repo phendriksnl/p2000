@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+pub mod afkortingen;
 pub mod api;
 pub mod grenzen;
 pub mod incident;
