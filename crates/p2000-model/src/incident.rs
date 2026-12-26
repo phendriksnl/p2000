@@ -97,6 +97,7 @@ pub fn soorten() -> impl Iterator<Item = (&'static str, &'static str)> {
         .map(|s| (s.0, s.1))
         .chain([("besteld", "Besteld vervoer (B)"), ("vws", "Vooruitgeschoven post / posten")])
         .chain(VANGNET.iter().map(|s| (s.0, s.1)))
+        .chain([("ambulancerit", "Ambulancerit (A0/A1/A2)")])
 }
 
 /// Weergave bij een soortcode.
@@ -117,7 +118,11 @@ pub fn soort(tekst: &str) -> Option<&'static str> {
     if l.contains(" vws ") || l.contains(" posten ") {
         return Some("vws");
     }
-    VANGNET.iter().find(|s| s.2.iter().any(|w| l.contains(w))).map(|s| s.0)
+    if let Some(s) = VANGNET.iter().find(|s| s.2.iter().any(|w| l.contains(w))) {
+        return Some(s.0);
+    }
+    // Spoedrit zonder omschrijving (de meldkamer zet de klacht er niet in): wel herkenbaar als rit
+    matches!(eerste, "A0" | "A1" | "A2").then_some("ambulancerit")
 }
 
 /// Ziekenhuiscodes zoals de meldkamers ze gebruiken (alleen codes waarvan het ziekenhuis zeker is).
@@ -205,7 +210,12 @@ mod tests {
         ] {
             assert_eq!(soort(t), Some(s), "{t}");
         }
-        assert_eq!(soort("A1 13162 Van Ostadestraat 1072 Amsterdam"), None);
+        assert_eq!(soort("A1 13162 Van Ostadestraat 1072 Amsterdam"), Some("ambulancerit"));
+        assert_eq!(soort("A2 Ergens rit: 123456 (Directe inzet: ja)"), Some("ambulancerit"));
+        assert_eq!(soort("A0 (DIA: ja) AMBU 01234 Dorpsstraat Ergens"), Some("ambulancerit"));
+        assert_eq!(soort("A12 Ergens"), None);
+        assert_eq!(soort("Passage Ergens"), None);
+        assert_eq!(soort_naam("ambulancerit"), "Ambulancerit (A0/A1/A2)");
         assert_eq!(soort_naam("co"), "CO-melder");
         assert_eq!(ziekenhuis("B2 AZLDP (88) SEH Simon Smitweg LEIDDP : 16175"), Some("Alrijne, Leiderdorp"));
         assert_eq!(ziekenhuis("B2 LUMC (J9-P) Thorax Chirurgie"), Some("LUMC, Leiden"));

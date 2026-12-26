@@ -16,7 +16,8 @@ use crate::db::Db;
 
 /// Ophogen als de zoekregels veranderen: dan wordt alles opnieuw gelokaliseerd (cache blijft geldig per term).
 /// 2: hectometerpalen en meldkamer-plaatscodes (SGRAVH, ROTTDM, ...). 3: bundelen tot incidenten.
-pub const GEO_VERSIE: i64 = 3;
+/// 4: opgeslagen regio (uit de capcodes) als terugval voor plaatscodes; alleen meldingen zonder plek doen opnieuw mee.
+pub const GEO_VERSIE: i64 = 4;
 /// Bundelen: meldingen binnen zoveel minuten en meters horen bij hetzelfde incident.
 const BUNDEL_MIN: i64 = 45;
 const BUNDEL_M: f64 = 200.0;
@@ -74,12 +75,13 @@ impl Zoek {
 
 /// Wat er in de tekst te zoeken valt: hectometerpaal, anders adres (aangevuld met de plaats uit een meldkamer-
 /// plaatscode als de tekst zelf geen plaats noemt), anders de woonplaats (of plaatscode).
-fn zoekterm(tekst: &str) -> Option<Zoek> {
+/// `regio` is de opgeslagen regio van de melding (vaak uit de capcodes); de regio uit de tekst gaat voor.
+fn zoekterm(tekst: &str, regio: Option<u8>) -> Option<Zoek> {
     use p2000_model::regio;
     if let Some((weg, hm)) = p2000_model::api::hectometer(tekst) {
         return Some(Zoek::Hm(weg, hm));
     }
-    let code = regio::plaatscode_met_straat(tekst, regio::regio(tekst));
+    let code = regio::plaatscode_met_straat(tekst, regio::regio(tekst).or(regio));
     if let Some(mut a) = adres(tekst) {
         if a.plaats.is_none() {
             a.plaats = code.map(|c| c.0);
@@ -170,7 +172,7 @@ pub(crate) async fn portie(db: &Db, uit: Option<&tokio::sync::mpsc::Sender<Strin
         .take(0)?;
     let werk: Vec<(String, Option<Zoek>, &Value)> = rijen
         .iter()
-        .filter_map(|r| Some((r["id"].as_str()?.to_string(), zoekterm(r["tekst"].as_str()?), r)))
+        .filter_map(|r| Some((r["id"].as_str()?.to_string(), zoekterm(r["tekst"].as_str()?, r["regio"].as_u64().and_then(|g| u8::try_from(g).ok())), r)))
         .collect();
     // Elke term één keer
     let mut termen: Vec<Zoek> = werk.iter().filter_map(|w| w.1.clone()).collect();
@@ -326,6 +328,10 @@ async fn bundelen(db: &Db, id: &str, tijd: &str, l: &Locatie) -> Result<()> {
 
 /// Achtergrondtaak: blijft lokaliseren; meldt de voortgang van de inhaalslag.
 pub async fn lokaliseren(db: Db, uit: tokio::sync::mpsc::Sender<String>) {
+    // Overgang 3 -> 4 raakt alleen meldingen zonder plek: de rest hoeft niet opnieuw
+    if let Err(e) = db.query("UPDATE melding SET geo_v = 4 WHERE geo_v = 3 AND locatie != NONE RETURN NONE").await.and_then(|r| r.check()) {
+        warn!("geo: overgang naar versie 4: {e:#}");
+    }
     let mut totaal = 0usize;
     loop {
         match portie(&db, Some(&uit)).await {
@@ -356,12 +362,15 @@ mod tests {
 
     #[test]
     fn termen_en_documenten() {
-        assert!(matches!(zoekterm("B2 AMBU 17211 Kleiweg 3045PM Rotterdam ROTTDM bon 168931"), Some(Zoek::Adres(_, Some(p))) if p == "Rotterdam"));
-        assert_eq!(zoekterm("A2 Almkerk rit: 195460"), Some(Zoek::Woonplaats("almkerk".into())));
-        assert_eq!(zoekterm("Prio 3 A12 Li 7,8 SGRAVH Wegverkeer verkeersstremming"), Some(Zoek::Hm("A12".into(), 78)));
+        assert!(matches!(zoekterm("B2 AMBU 17211 Kleiweg 3045PM Rotterdam ROTTDM bon 168931", None), Some(Zoek::Adres(_, Some(p))) if p == "Rotterdam"));
+        assert_eq!(zoekterm("A2 Almkerk rit: 195460", None), Some(Zoek::Woonplaats("almkerk".into())));
+        assert_eq!(zoekterm("Prio 3 A12 Li 7,8 SGRAVH Wegverkeer verkeersstremming", None), Some(Zoek::Hm("A12".into(), 78)));
         // Adres zonder plaats: plaats uit de meldkamercode
-        assert_eq!(zoekterm("A1 Klaproosveld SGRAVH : 15115"), Some(Zoek::Adres("Klaproosveld 's-gravenhage".into(), Some("'s-gravenhage".into()))));
-        assert_eq!(zoekterm("TESTOPROEP MOB"), None);
+        assert_eq!(zoekterm("A1 Klaproosveld SGRAVH : 15115", None), Some(Zoek::Adres("Klaproosveld 's-gravenhage".into(), Some("'s-gravenhage".into()))));
+        assert_eq!(zoekterm("TESTOPROEP MOB", None), None);
+        // Plaatscode zonder regio in de tekst: met de opgeslagen regio (15 = Haaglanden) wel te vinden
+        assert_eq!(zoekterm("A1 Klaproosveld SGRAVH", None), None);
+        assert!(matches!(zoekterm("A1 Klaproosveld SGRAVH", Some(15)), Some(Zoek::Adres(_, Some(p))) if p == "'s-gravenhage"));
         let doc = json!({"type":"postcode","weergavenaam":"Kleiweg, 3045PM Rotterdam","centroide_ll":"POINT(4.46447891 51.94511663)",
             "woonplaatsnaam":"Rotterdam","gemeentenaam":"Rotterdam","provincienaam":"Zuid-Holland"});
         let l = naar_locatie(&doc, Some("Rotterdam")).unwrap();

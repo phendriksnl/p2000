@@ -17,6 +17,7 @@ mod feed;
 mod geo;
 mod helis;
 mod push;
+mod samenvoegen;
 mod webhook;
 
 use std::path::PathBuf;

@@ -148,7 +148,10 @@ fn eenheid(tekst: &str) -> Option<u8> {
 }
 
 /// Woorden in hoofdletters die geen plaatscode zijn.
-const GEEN_CODE: [&str; 13] = ["AMBU", "BRAND", "PRIO", "SPOED", "TEST", "GRIP", "LETSEL", "BRANDW", "AMBUL", "TESTOP", "INZET", "RAPID", "REGIO"];
+const GEEN_CODE: [&str; 16] = [
+    "AMBU", "BRAND", "PRIO", "SPOED", "TEST", "GRIP", "LETSEL", "BRANDW", "AMBUL", "TESTOP", "INZET", "RAPID", "REGIO", "CONTACT",
+    "EINDE", "MEDIC",
+];
 
 /// Meldkamer-plaatscode (`SGRAVH`, `NAALDW`, `NOOTDP`) → woonplaats (kleine letters, zoals in de CBS-lijst).
 /// Een code die zelf een plaatsnaam is (`LEIDEN`) telt ook. Anders moet `regio` bekend zijn (uit het eenheidsnummer),
@@ -310,6 +313,7 @@ mod tests {
         let t = "A2 (DIA: ja) Operatie Mannahof NOOTDP : 15117";
         assert_eq!(plaatscode_met_straat(t, regio(t)), Some(("nootdorp".into(), Some("Operatie Mannahof".into()))));
         assert_eq!(plaatscode("A1 Klaproosveld SGRAVH", None), None); // zonder regio niet raden
+        assert_eq!(plaatscode("Graag CONTACT opnemen met MKA", Some(2)), None); // geen code (gaf Lemmer)
         assert_eq!(plaatsnaam("A1 Dirk van den Broek De Tuinen NAALDW : 15345"), None);
         assert_eq!(regio("Bel OC 320753"), None);
         assert_eq!(naam(2), "Friesland");

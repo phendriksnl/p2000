@@ -10,6 +10,8 @@ keten; het is een zoeklicht voor nieuwe zoekwoorden en fouten.
 | `soortpy.py` | Python-nabootsing van `soort()`/`is_test()`: leest de lijsten `SOORTEN` en `VANGNET` uit `incident.rs` |
 | `labels.py` | stuurt teksten naar het endpoint (gestructureerde JSON-uitvoer: soort, zekerheid, beschadigd, voorstel); hervatbaar |
 | `vergelijk.py` | zet regel tegenover model, gewogen met het aantal meldingen per tekst |
+| `gouden.py` | gouden set: gelaagde steekproef trekken om met de hand te labelen (`trek`), regels ertegen meten (`meet`) |
+| `distilleer.py` | proef: klein lineair model op letter-n-grammen leren van de regels, robuustheid tegen verminking meten |
 
 ## Werkwijze
 
@@ -30,6 +32,26 @@ keten; het is een zoeklicht voor nieuwe zoekwoorden en fouten.
    een steekproef van de rest.
 4. **Vergelijken**: `python3 vergelijk.py invoer.jsonl uit.jsonl`. Lees de verschillen en zet wat klopt als regel
    in `incident.rs`, met een verzonnen testgeval. Verhoog daarna `KENMERK_VERSIE` in `crates/p2000-web/src/db.rs`.
+
+## Gouden set
+
+```sh
+python3 gouden.py trek export.json ~/.local/share/p2000/gouden.csv   # ~400 teksten, kolom 'juist' = regels
+# kolom 'juist' met de hand nalopen en verbeteren (leeg = geen soort)
+python3 gouden.py meet ~/.local/share/p2000/gouden.csv               # na elke wijziging aan incident.rs
+```
+
+Het script weigert een pad binnen de repo. De export is de JSON-uitvoer van
+`SELECT tekst, discipline FROM melding` (alleen-lezen gebruiker) of JSONL met die velden.
+
+## Klein model (proef)
+
+`distilleer.py export.json [--paren paren.json]` (scikit-learn, bijv. via
+`nix shell --impure --expr 'with import (builtins.getFlake "nixpkgs") {}; python3.withPackages (p: [p.scikit-learn])'`).
+Eerste meting (december 2026, 171.000 unieke teksten): op schone tekst 99,8% gelijk aan de regels; bij kunstmatige
+verminking houdt het model in 95,7% de juiste soort tegen 70,8% voor de regels, op 174 echte verminkte paren 83,3%
+tegen 75,3%. Niet in de live keten: het samenvoegen van verminkte kopieën (`crates/p2000-web/src/samenvoegen.rs`)
+houdt daar al de schone tekst, en het model is ongeveer 10 MB.
 
 ## Let op
 

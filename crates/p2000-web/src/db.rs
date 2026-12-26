@@ -3,7 +3,8 @@
 //!
 //! Tabellen:
 //!   melding  één record per P2000-bericht; dezelfde tekst binnen `SAMENVOEG_VENSTER` (ook via andere
-//!            nodes of andere capcodes) wordt samengevoegd: `nodes` en `capcodes` groeien mee.
+//!            nodes of andere capcodes) wordt samengevoegd: `nodes` en `capcodes` groeien mee. Een verminkte of
+//!            afgekapte kopie met een gedeelde capcode ook (`samenvoegen.rs`); de beste tekst blijft staan.
 //!   node     laatste status per P2000-node, record-sleutel = nodenaam.
 //! De frontend krijgt wijzigingen via live queries op beide tabellen (zie `live`).
 
@@ -22,6 +23,8 @@ use surrealdb::method::QueryStream;
 use surrealdb::{Notification, Surreal};
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
+
+use crate::samenvoegen;
 
 pub type Db = Surreal<Any>;
 
@@ -92,7 +95,7 @@ const VELDEN: &str =
 
 /// Versie van de afgeleide kenmerken (`regio`, `test`). Ophogen als de heuristiek verandert: `aanvullen`
 /// rekent dan alle meldingen opnieuw door.
-const KENMERK_VERSIE: i64 = 7;
+const KENMERK_VERSIE: i64 = 8;
 
 /// Afgeleide kenmerken, zoals ze bij een melding opgeslagen worden: eenheden (capcode.nl), regio (uit de tekst,
 /// anders uit de capcodes; niet bij testoproepen) en test. `discipline` alleen als die nog onbekend was en de
@@ -178,21 +181,47 @@ pub async fn ingest(db: &Db, m: &Message) -> Result<()> {
         .map(|t| t.with_timezone(&Utc))
         .unwrap_or_else(|_| Utc::now());
 
+    let beschadigd = m.page.extra.get("damaged").and_then(Value::as_bool).unwrap_or(false);
+    let van = (tijd - SAMENVOEG_VENSTER).to_rfc3339();
+    let tot = (tijd + SAMENVOEG_VENSTER).to_rfc3339();
+    const VELDEN: &str = "record::id(id) AS id, tekst, beschadigd, capcodes, nodes, rssi, discipline";
     let mut res = db
-        .query(
-            "SELECT record::id(id) AS id, capcodes, nodes, rssi, discipline FROM melding
-             WHERE tekst = $tekst AND tijd > <datetime>$van AND tijd < <datetime>$tot LIMIT 1",
-        )
+        .query(format!(
+            "SELECT {VELDEN} FROM melding WHERE tekst = $tekst AND tijd > <datetime>$van AND tijd < <datetime>$tot LIMIT 1"
+        ))
         .bind(("tekst", tekst.to_string()))
-        .bind(("van", (tijd - SAMENVOEG_VENSTER).to_rfc3339()))
-        .bind(("tot", (tijd + SAMENVOEG_VENSTER).to_rfc3339()))
+        .bind(("van", van.clone()))
+        .bind(("tot", tot.clone()))
         .await?;
-    let bestaand: Vec<Value> = res.take(0)?;
+    let mut bestaand: Vec<Value> = res.take(0)?;
+    if bestaand.is_empty() && !m.page.capcodes.is_empty() {
+        // Verminkte of afgekapte kopie van hetzelfde bericht (zelfde venster, gedeelde capcode), zie samenvoegen.rs
+        let kandidaten: Vec<Value> = db
+            .query(format!(
+                "SELECT {VELDEN} FROM melding WHERE tijd > <datetime>$van AND tijd < <datetime>$tot AND capcodes CONTAINSANY $caps LIMIT 20"
+            ))
+            .bind(("van", van))
+            .bind(("tot", tot))
+            .bind(("caps", m.page.capcodes.clone()))
+            .await?
+            .take(0)?;
+        bestaand = kandidaten
+            .into_iter()
+            .filter(|k| {
+                let kb = k["beschadigd"].as_bool().unwrap_or(false);
+                samenvoegen::zelfde_bericht(k["tekst"].as_str().unwrap_or_default(), kb, tekst, beschadigd)
+            })
+            .take(1)
+            .collect();
+    }
 
     if let Some(b) = bestaand.into_iter().next() {
         #[derive(Deserialize)]
         struct B {
             id: String,
+            tekst: String,
+            #[serde(default)]
+            beschadigd: Option<bool>,
             capcodes: Vec<u32>,
             nodes: Vec<String>,
             rssi: Option<f32>,
@@ -216,18 +245,29 @@ pub async fn ingest(db: &Db, m: &Message) -> Result<()> {
                 gewijzigd = true;
             }
         }
-        if gewijzigd {
+        // Schonere of vollediger kopie: die tekst houden (en de plek opnieuw laten zoeken)
+        let betere_tekst = b.tekst != tekst && samenvoegen::nieuw_beter(&b.tekst, b.beschadigd.unwrap_or(false), tekst, beschadigd);
+        if gewijzigd || betere_tekst {
             debug!("samenvoegen in melding:{}", b.id);
+            let t = if betere_tekst { tekst } else { b.tekst.as_str() };
             // Meer capcodes = misschien meer eenheden, regio of discipline
-            let mut m = kenmerken(tekst, &b.capcodes, &b.discipline);
-            m["capcodes"] = json!(b.capcodes);
-            m["nodes"] = json!(b.nodes);
-            m["rssi"] = json!(b.rssi);
-            db.query("UPDATE type::record('melding', $id) MERGE $m")
-                .bind(("id", b.id))
-                .bind(("m", zonder_null(m)))
-                .await?
-                .check()?;
+            let mut k = kenmerken(t, &b.capcodes, &b.discipline);
+            k["capcodes"] = json!(b.capcodes);
+            k["nodes"] = json!(b.nodes);
+            k["rssi"] = json!(b.rssi);
+            if betere_tekst {
+                let (postcode, plaats) = p2000_model::api::postcode_plaats(t).map_or((None, None), |(p, pl)| (Some(p), pl));
+                k["tekst"] = t.into();
+                k["beschadigd"] = beschadigd.into();
+                k["postcode"] = json!(postcode);
+                k["plaats"] = json!(plaats);
+            }
+            let sql = if betere_tekst {
+                "UPDATE type::record('melding', $id) MERGE $m; UPDATE type::record('melding', $id) SET geo_v = NONE"
+            } else {
+                "UPDATE type::record('melding', $id) MERGE $m"
+            };
+            db.query(sql).bind(("id", b.id)).bind(("m", zonder_null(k))).await?.check()?;
         }
         return Ok(());
     }
@@ -236,7 +276,6 @@ pub async fn ingest(db: &Db, m: &Message) -> Result<()> {
         Some((p, pl)) => (Some(p), pl),
         None => (None, None),
     };
-    let beschadigd = m.page.extra.get("damaged").and_then(Value::as_bool).unwrap_or(false);
     db.query("CREATE melding CONTENT object::extend(object::extend($m, $k), { tijd: <datetime>$tijd })")
         .bind(("tijd", tijd.to_rfc3339()))
         .bind(("k", kenmerken(tekst, &m.page.capcodes, &m.discipline)))
@@ -872,6 +911,17 @@ mod tests {
         assert!((-30.0..45.0).contains(&w.temp) && w.wind_kmh >= 0.0, "{w:?}");
         let s = stats(&db, 24 * 365).await?;
         assert!(s.per_regio.iter().any(|t| t.sleutel == "2" && t.aantal >= 1), "{:?}", s.per_regio);
+        // Verminkte kopie eerst, daarna de schone en een afgekapte: één melding met de schone tekst
+        let schoon = "P 1 123456 Letsel Kerkstraat Ergens";
+        ingest(&db, &bericht("core", "2026-10-30T11:00:00+01:00", "P 1 123456 Let? Kerkstraat Ergens", vec![404040], -100.0)).await?;
+        ingest(&db, &bericht("zolder", "2026-10-30T11:00:01+01:00", schoon, vec![404040], -99.0)).await?;
+        ingest(&db, &bericht("core", "2026-10-30T11:00:02+01:00", "P 1 123456 Letsel Kerkst", vec![404040], -100.0)).await?;
+        // Opvolgende rit op dezelfde capcode is een eigen melding
+        ingest(&db, &bericht("core", "2026-10-30T11:00:03+01:00", "P 1 123457 Letsel Kerkstraat Ergens", vec![404040], -100.0)).await?;
+        let r = meldingen(&db, &Filter { zoek: Some("kerkstraat".into()), ..Default::default() }).await?;
+        let teksten: Vec<_> = r.iter().map(|m| m.tekst.as_str()).collect();
+        assert_eq!(teksten, ["P 1 123457 Letsel Kerkstraat Ergens", schoon], "{teksten:?}");
+        assert_eq!(r[1].nodes, vec!["core", "zolder"]);
         Ok(())
     }
 }
