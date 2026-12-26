@@ -1522,17 +1522,33 @@ impl Plugin for Markers<'_> {
 }
 
 impl App {
-    /// Linker navigatiezijbalk in SkirmTAK-stijl (op brede schermen): gegroepeerde tabs, inklapbaar naar 52 px.
+    /// Linker navigatiezijbalk in SkirmTAK-stijl (op brede schermen): gegroepeerde tabs met eigen vectoriconen,
+    /// inklapbaar naar een smalle 52 px iconenbalk.
     fn nav_zijbalk(&mut self, ui: &mut egui::Ui) {
         let p = crate::stijl::Palet::van(ui);
+        let tex = crate::iconen::textuur(ui.ctx());
         let compact = self.nav_compact;
         const GROEPEN: &[(&str, &[(Tab, &str, &str)])] = &[
-            ("Actueel", &[(Tab::Live, "M", "Meldingen"), (Tab::Lopend, "N", "Nu bezig"), (Tab::Kaart, "K", "Kaart")]),
-            ("Analyse", &[(Tab::Tabel, "T", "Tabel"), (Tab::Builder, "Q", "Query Builder"), (Tab::Statistiek, "S", "Statistiek")]),
-            ("Systeem", &[(Tab::Api, "A", "API")]),
+            (
+                "Actueel",
+                &[
+                    (Tab::Live, "nav-meldingen", "Meldingen"),
+                    (Tab::Lopend, "nav-lopend", "Nu bezig"),
+                    (Tab::Kaart, "nav-kaart", "Kaart"),
+                ],
+            ),
+            (
+                "Analyse",
+                &[
+                    (Tab::Tabel, "nav-tabel", "Tabel"),
+                    (Tab::Builder, "nav-query", "Query Builder"),
+                    (Tab::Statistiek, "nav-stats", "Statistiek"),
+                ],
+            ),
+            ("Systeem", &[(Tab::Api, "nav-api", "API")]),
         ];
         egui::Panel::left("nav")
-            .exact_size(if compact { 52.0 } else { 188.0 })
+            .exact_size(if compact { 52.0 } else { 196.0 })
             .resizable(false)
             .frame(
                 egui::Frame::new()
@@ -1546,26 +1562,40 @@ impl App {
                         if !compact {
                             crate::stijl::sectie_kop(ui, titel);
                         } else {
-                            ui.add_space(4.0);
+                            ui.add_space(6.0);
                         }
-                        for &(tab, kort, naam) in *tabs {
+                        for &(tab, icoon_naam, naam) in *tabs {
                             let actief = match self.weergave {
                                 Weergave::Tabbladen => self.tab == tab,
                                 Weergave::Vensters => self.vensters.contains(&tab),
                             };
-                            let tekst = if compact {
-                                kort.to_string()
-                            } else if tab == Tab::Lopend && !self.lopend.is_empty() {
-                                format!("{naam} ({})", self.lopend.len())
+                            let fg = if actief { p.accent } else { p.tekst };
+                            let bg = if actief { p.accent_bg } else { Color32::TRANSPARENT };
+                            let rand = if actief { Stroke::new(1.0, p.accent) } else { Stroke::NONE };
+                            let idx = crate::iconen::index(icoon_naam);
+                            let knop_h = if compact { 32.0 } else { 29.0 };
+                            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), knop_h), egui::Sense::click());
+                            let hover_bg = if resp.hovered() && !actief { p.vlak2 } else { bg };
+                            ui.painter().rect(rect, 6.0, hover_bg, rand, egui::StrokeKind::Inside);
+                            if compact {
+                                crate::iconen::teken(ui.painter(), &tex, idx, egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0)), fg);
                             } else {
-                                naam.to_string()
-                            };
-                            let b = egui::Button::new(RichText::new(tekst).color(if actief { p.accent } else { p.tekst }))
-                                .fill(if actief { p.accent_bg } else { Color32::TRANSPARENT })
-                                .stroke(if actief { Stroke::new(1.0, p.accent) } else { Stroke::NONE })
-                                .min_size(egui::vec2(ui.available_width(), 28.0));
-                            let r = ui.add(b).on_hover_text(naam);
-                            if r.clicked() {
+                                let ir = egui::Rect::from_center_size(egui::pos2(rect.left() + 16.0, rect.center().y), egui::vec2(15.0, 15.0));
+                                crate::iconen::teken(ui.painter(), &tex, idx, ir, fg);
+                                let tekst = if tab == Tab::Lopend && !self.lopend.is_empty() {
+                                    format!("{naam} ({})", self.lopend.len())
+                                } else {
+                                    naam.to_string()
+                                };
+                                ui.painter().text(
+                                    egui::pos2(rect.left() + 30.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    tekst,
+                                    egui::FontId::proportional(13.0),
+                                    fg,
+                                );
+                            }
+                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(naam).clicked() {
                                 match self.weergave {
                                     Weergave::Tabbladen => self.tab = tab,
                                     Weergave::Vensters => {
@@ -1577,6 +1607,7 @@ impl App {
                                     }
                                 }
                             }
+                            ui.add_space(2.0);
                         }
                     }
                     if !compact {
@@ -1596,22 +1627,30 @@ impl App {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(2.0);
                     if compact {
-                        if ui.button("»").on_hover_text("Navigatie uitklappen").clicked() {
+                        if ui.add(egui::Button::new("»").min_size(egui::vec2(ui.available_width(), 26.0))).on_hover_text("Navigatie uitklappen").clicked() {
                             self.nav_compact = false;
                         }
                     } else {
                         ui.horizontal(|ui| {
-                            for (val, label, tip) in [
-                                (crate::stijl::ThemaModus::Donker, "D", "Meldkamer-donker"),
-                                (crate::stijl::ThemaModus::Licht, "L", "Daglicht"),
-                                (crate::stijl::ThemaModus::Zachtgrijs, "G", "Zachtgrijs"),
-                                (crate::stijl::ThemaModus::Systeem, "S", "Volg systeemthema"),
+                            for (val, icoon_naam, tip) in [
+                                (crate::stijl::ThemaModus::Donker, "thema-donker", "Meldkamer-donker"),
+                                (crate::stijl::ThemaModus::Licht, "thema-licht", "Daglicht"),
+                                (crate::stijl::ThemaModus::Zachtgrijs, "thema-grijs", "Zachtgrijs"),
+                                (crate::stijl::ThemaModus::Systeem, "thema-systeem", "Volg systeemthema"),
                             ] {
                                 let actief = self.thema_modus == val;
-                                let b = egui::Button::new(label)
-                                    .fill(if actief { p.accent_bg } else { Color32::TRANSPARENT })
-                                    .min_size(egui::vec2(26.0, 24.0));
-                                if ui.add(b).on_hover_text(tip).clicked() {
+                                let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), egui::Sense::click());
+                                let bg = if actief { p.accent_bg } else if resp.hovered() { p.vlak2 } else { Color32::TRANSPARENT };
+                                let rand = if actief { Stroke::new(1.0, p.accent) } else { Stroke::NONE };
+                                ui.painter().rect(rect, 5.0, bg, rand, egui::StrokeKind::Inside);
+                                crate::iconen::teken(
+                                    ui.painter(),
+                                    &tex,
+                                    crate::iconen::index(icoon_naam),
+                                    egui::Rect::from_center_size(rect.center(), egui::vec2(14.0, 14.0)),
+                                    if actief { p.accent } else { p.zacht },
+                                );
+                                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
                                     self.thema_modus = val;
                                     crate::stijl::pas_thema_toe(ui.ctx(), val);
                                 }
