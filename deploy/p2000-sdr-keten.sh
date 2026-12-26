@@ -24,6 +24,24 @@ mkdir -p "$SDR_MAP/iq" "$SDR_MAP/meldingen"
 iq_opties=()
 [ "$SDR_IQ" = ja ] && iq_opties=(--map "$SDR_MAP/iq" --max-gb "$SDR_MAX_GB")
 
+# Wachten tot er een RTL-SDR is (bij SDR_DEVICE als serienummer: precies die), in plaats van elke 10 s te crashen.
+dongle_aanwezig() {
+  local d
+  for d in /sys/bus/usb/devices/*; do
+    [ "$(cat "$d/idVendor" 2>/dev/null)" = 0bda ] || continue
+    case "$(cat "$d/idProduct" 2>/dev/null)" in 2832|2838) ;; *) continue ;; esac
+    # Korte waarde = index; langere = serienummer
+    [ "${#SDR_DEVICE}" -le 2 ] && return 0
+    [ "$(cat "$d/serial" 2>/dev/null)" = "$SDR_DEVICE" ] && return 0
+  done
+  return 1
+}
+if ! dongle_aanwezig; then
+  echo "p2000-sdr: geen RTL-SDR ($SDR_DEVICE) gevonden; wacht tot hij er is" >&2
+  until dongle_aanwezig; do sleep 30; done
+  sleep 2
+fi
+
 echo "p2000-sdr: node $SDR_NODE, afstemmen op $afstem Hz (signaal +$SDR_VERSCHUIVING), $SDR_FS S/s, gain $SDR_GAIN, ppm $SDR_PPM, IQ $SDR_IQ" >&2
 
 rtl_sdr -d "$SDR_DEVICE" -f "$afstem" -s "$SDR_FS" -g "$SDR_GAIN" -p "$SDR_PPM" - \

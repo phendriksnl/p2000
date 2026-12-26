@@ -28,6 +28,10 @@ scripts/deploy-sdr.sh                      # pakketten, gebruiker, binaries, uni
 journalctl -u p2000-sdr -f                 # elke minuut: niveau (dBFS), oversturing, achterstand op de klok
 ```
 
+**Zonder dongle** wacht de keten (melding in de journal) en start hij vanzelf zodra er een RTL-SDR is. Zet
+`SDR_DEVICE` op het serienummer (`rtl_test`) als er meer dan één aan de host kan hangen. Een bus-gevoede hub levert
+vaak te weinig stroom (de dongle valt dan weg met `error -71`): gebruik een gevoede hub.
+
 **Opslag:** ±8,8 GB per dag. Geef `/srv/p2000-sdr` een eigen dataset of partitie, zonder snapshots en zonder
 replicatie of back-up (de opnames roteren toch), met een quota boven `SDR_MAX_GB`.
 
