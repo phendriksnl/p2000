@@ -14,13 +14,13 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tracing::{info, warn};
 use zenoh::bytes::Encoding;
 
 use crate::display::UpsInfo;
 use crate::homeassistant::{self, Config, State};
-use crate::DisplayEvent;
+use crate::{DisplayEvent, DisplayTx};
 
 const POLL: Duration = Duration::from_secs(5);
 const HEARTBEAT: Duration = Duration::from_secs(30);
@@ -303,7 +303,7 @@ pub struct Options {
     pub node: String,
     pub base: String,
     pub ha_prefix: Option<String>,
-    pub display: mpsc::Sender<DisplayEvent>,
+    pub display: DisplayTx,
 }
 
 pub async fn run(session: zenoh::Session, spec: Spec, opt: Options) {
@@ -364,7 +364,7 @@ pub async fn run(session: zenoh::Session, spec: Spec, opt: Options) {
         }
 
         let st = status_json(&opt.node, &spec, &last_vars, comm_ok);
-        let _ = opt.display.try_send(DisplayEvent::Ups(UpsInfo {
+        opt.display.try_send(DisplayEvent::Ups(UpsInfo {
             state: st["state"].as_str().unwrap_or("comm_lost").to_string(),
             charge: st["battery_charge"].as_f64(),
             runtime_s: st["runtime_s"].as_f64(),

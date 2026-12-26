@@ -8,10 +8,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::DisplayEvent;
+use crate::{DisplayEvent, DisplayTx};
 
 const EV_KEY: u16 = 0x01;
 const BTN_TOUCH: u16 = 0x14a;
@@ -38,7 +37,7 @@ pub fn find_device() -> Option<PathBuf> {
 }
 
 /// Leest het touch-apparaat en meldt tikken; probeert opnieuw als het apparaat (nog) niet bestaat.
-pub fn touch_thread(tx: mpsc::Sender<DisplayEvent>) {
+pub fn touch_thread(tx: DisplayTx) {
     let mut warned = false;
     loop {
         let Some(dev) = find_device() else {
@@ -72,7 +71,7 @@ pub fn touch_thread(tx: mpsc::Sender<DisplayEvent>) {
             // Tik = loslaten van BTN_TOUCH; korte dender (<250 ms) negeren.
             if typ == EV_KEY && code == BTN_TOUCH && value == 0 && last_tap.elapsed() > Duration::from_millis(250) {
                 last_tap = Instant::now();
-                if tx.blocking_send(DisplayEvent::Tap).is_err() {
+                if !tx.send_blocking(DisplayEvent::Tap) {
                     return;
                 }
             }

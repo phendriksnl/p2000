@@ -10,9 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Local};
-use tokio::sync::mpsc;
-
-use crate::DisplayEvent;
+use crate::{DisplayEvent, DisplayTx};
 
 /// Diensten die op de statuspagina staan: (systemd-unit, label).
 pub const SERVICES: &[(&str, &str)] = &[
@@ -205,11 +203,11 @@ pub fn collect() -> SysStatus {
 }
 
 /// Verzamelt elke 5 s de status zolang `visible` waar is, en stuurt die naar de display-thread.
-pub fn collector_thread(visible: Arc<AtomicBool>, tx: mpsc::Sender<DisplayEvent>) {
+pub fn collector_thread(visible: Arc<AtomicBool>, tx: DisplayTx) {
     loop {
         if visible.load(Ordering::Relaxed) {
             let st = collect();
-            if tx.blocking_send(DisplayEvent::SysStatus(Box::new(st))).is_err() {
+            if !tx.send_blocking(DisplayEvent::SysStatus(Box::new(st))) {
                 return;
             }
             for _ in 0..25 {

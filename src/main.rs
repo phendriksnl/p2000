@@ -112,6 +112,7 @@ struct Status {
     decoder: Option<Alive>,
     last_sync: Option<Sync>,
     messages_total: u64,
+    display_dropped: u64,
     zenoh_peers: usize,
     updated_at: String,
 }
@@ -230,10 +231,33 @@ fn serial_thread(args: Args, tx: mpsc::Sender<SerialEvent>) {
     }
 }
 
+/// Lichte zender naar de display-thread; telt weggevallen events als het kanaal vol is.
+#[derive(Clone)]
+pub struct DisplayTx {
+    tx: std::sync::mpsc::SyncSender<DisplayEvent>,
+    dropped: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl DisplayTx {
+    pub fn try_send(&self, ev: DisplayEvent) {
+        if let Err(std::sync::mpsc::TrySendError::Full(_)) = self.tx.try_send(ev) {
+            self.dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    pub fn send_blocking(&self, ev: DisplayEvent) -> bool {
+        self.tx.send(ev).is_ok()
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 fn display_thread(
     dev: PathBuf,
     node: String,
-    mut rx: mpsc::Receiver<DisplayEvent>,
+    rx: std::sync::mpsc::Receiver<DisplayEvent>,
     status_visible: Arc<std::sync::atomic::AtomicBool>,
 ) {
     use std::sync::atomic::Ordering;
@@ -242,7 +266,7 @@ fn display_thread(
         Err(e) => {
             warn!("display uitgeschakeld: {e:#}");
             // Kanaal leeg blijven trekken zodat zenders niet blokkeren.
-            while rx.blocking_recv().is_some() {}
+            while rx.recv().is_ok() {}
             return;
         }
     };
@@ -256,41 +280,41 @@ fn display_thread(
             status_visible.store(false, Ordering::Relaxed);
             last_draw = std::time::Instant::now() - Duration::from_secs(10);
         }
-        // Max. 1 s wachten zodat de klok doorloopt.
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
-        let mut dirty = false;
-        loop {
-            match rx.try_recv() {
-                Ok(ev) => {
-                    dirty = true;
-                    match ev {
-                        DisplayEvent::Message(m) => {
-                            st.push(m);
-                        }
-                        DisplayEvent::Alive(a) => st.alive = Some(a),
-                        DisplayEvent::Rssi(r) => st.last_rssi = Some(r),
-                        DisplayEvent::Serial(ok) => st.serial_ok = ok,
-                        DisplayEvent::Peers(n) => st.peers = n,
-                        DisplayEvent::Ups(u) => st.ups = Some(u),
-                        DisplayEvent::Tap => {
-                            if status_since.take().is_none() {
-                                status_since = Some(std::time::Instant::now());
-                                sys = None;
-                            }
-                            status_visible.store(status_since.is_some(), Ordering::Relaxed);
-                            info!("touch: {}", if status_since.is_some() { "statuspagina" } else { "P2000-pagina" });
-                        }
-                        DisplayEvent::SysStatus(s) => sys = Some(s),
-                    }
+        let mut handle = |ev: DisplayEvent| {
+            match ev {
+                DisplayEvent::Message(m) => {
+                    st.push(m);
                 }
-                Err(mpsc::error::TryRecvError::Empty) => {
-                    if std::time::Instant::now() >= deadline {
-                        break;
+                DisplayEvent::Alive(a) => st.alive = Some(a),
+                DisplayEvent::Rssi(r) => st.last_rssi = Some(r),
+                DisplayEvent::Serial(ok) => st.serial_ok = ok,
+                DisplayEvent::Peers(n) => st.peers = n,
+                DisplayEvent::Ups(u) => st.ups = Some(u),
+                DisplayEvent::Tap => {
+                    if status_since.take().is_none() {
+                        status_since = Some(std::time::Instant::now());
+                        sys = None;
                     }
-                    std::thread::sleep(Duration::from_millis(50));
+                    status_visible.store(status_since.is_some(), Ordering::Relaxed);
+                    info!("touch: {}", if status_since.is_some() { "statuspagina" } else { "P2000-pagina" });
                 }
-                Err(mpsc::error::TryRecvError::Disconnected) => return,
+                DisplayEvent::SysStatus(s) => sys = Some(s),
             }
+        };
+        // Slaap tot het volgende event of de klok-deadline (geen 20x/s pollen).
+        let wait = Duration::from_millis(900).saturating_sub(last_draw.elapsed());
+        let mut dirty = false;
+        match rx.recv_timeout(wait) {
+            Ok(ev) => {
+                dirty = true;
+                handle(ev);
+                // Eventuele vervolgevents in dezelfde slag meepakken.
+                while let Ok(ev) = rx.try_recv() {
+                    handle(ev);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
         }
         if dirty || last_draw.elapsed() >= Duration::from_millis(900) {
             if status_since.is_some() {
@@ -363,7 +387,8 @@ async fn main() -> Result<()> {
     let history: Arc<Mutex<VecDeque<Message>>> = Arc::new(Mutex::new(VecDeque::new()));
 
     // --- Display ---
-    let (dtx, drx) = mpsc::channel::<DisplayEvent>(256);
+    let (raw_dtx, drx) = std::sync::mpsc::sync_channel::<DisplayEvent>(256);
+    let dtx = DisplayTx { tx: raw_dtx, dropped: Arc::new(std::sync::atomic::AtomicU64::new(0)) };
     if args.fb != "none" {
         let dev = PathBuf::from(&args.fb);
         let n = node.clone();
@@ -423,7 +448,7 @@ async fn main() -> Result<()> {
                 }
                 match serde_json::from_slice::<Message>(&sample.payload().to_bytes()) {
                     Ok(m) => {
-                        let _ = dtx.try_send(DisplayEvent::Message(m));
+                        dtx.try_send(DisplayEvent::Message(m));
                     }
                     Err(e) => debug!("onleesbaar bericht op {}: {e}", sample.key_expr()),
                 }
@@ -441,7 +466,7 @@ async fn main() -> Result<()> {
             loop {
                 let n = s.info().peers_zid().await.count();
                 peers.store(n, std::sync::atomic::Ordering::Relaxed);
-                let _ = dtx.try_send(DisplayEvent::Peers(n));
+                dtx.try_send(DisplayEvent::Peers(n));
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
         });
@@ -464,6 +489,7 @@ async fn main() -> Result<()> {
         decoder: None,
         last_sync: None,
         messages_total: 0,
+        display_dropped: 0,
         zenoh_peers: 0,
         updated_at: String::new(),
     };
@@ -506,12 +532,12 @@ async fn main() -> Result<()> {
                 status.serial_port = Some(p);
                 status.serial_connected = true;
                 publish_status = true;
-                let _ = dtx.try_send(DisplayEvent::Serial(true));
+                dtx.try_send(DisplayEvent::Serial(true));
             }
             SerialEvent::Disconnected => {
                 status.serial_connected = false;
                 publish_status = true;
-                let _ = dtx.try_send(DisplayEvent::Serial(false));
+                dtx.try_send(DisplayEvent::Serial(false));
             }
             SerialEvent::Line(raw) => match decoder::parse_line(&raw) {
                 Line::Page(page) => {
@@ -542,10 +568,10 @@ async fn main() -> Result<()> {
                         h.push_front(m.clone());
                         h.truncate(args.history);
                     }
-                    let _ = dtx.try_send(DisplayEvent::Message(m));
+                    dtx.try_send(DisplayEvent::Message(m));
                 }
                 Line::Alive(a) => {
-                    let _ = dtx.try_send(DisplayEvent::Alive(a.clone()));
+                    dtx.try_send(DisplayEvent::Alive(a.clone()));
                     status.decoder = Some(a);
                     publish_status = true;
                     if let Err(e) = session.put(format!("{base}/debug"), raw.trim_start_matches('#').trim()).await {
@@ -554,7 +580,7 @@ async fn main() -> Result<()> {
                 }
                 Line::Sync(s) => {
                     if let Some(r) = s.rssi {
-                        let _ = dtx.try_send(DisplayEvent::Rssi(r));
+                        dtx.try_send(DisplayEvent::Rssi(r));
                     }
                     status.last_sync = Some(s);
                     if let Err(e) = session.put(format!("{base}/debug"), raw.trim_start_matches('#').trim()).await {
@@ -575,6 +601,7 @@ async fn main() -> Result<()> {
             },
         }
         if publish_status {
+            status.display_dropped = dtx.dropped();
             status.zenoh_peers = peers.load(std::sync::atomic::Ordering::Relaxed);
             status.updated_at = Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
             put_json(&session, &format!("{base}/status"), &status).await;
