@@ -86,6 +86,8 @@ DEFINE TABLE IF NOT EXISTS geocache SCHEMALESS;
 DEFINE INDEX IF NOT EXISTS melding_tijd ON melding FIELDS tijd;
 DEFINE INDEX IF NOT EXISTS melding_kenmerk_v ON melding FIELDS kenmerk_v;
 DEFINE INDEX IF NOT EXISTS melding_tekst ON melding FIELDS tekst;
+DEFINE ANALYZER IF NOT EXISTS p2000_tri TOKENIZERS blank, class, punct FILTERS lowercase, ascii, ngram(3, 3);
+DEFINE INDEX IF NOT EXISTS melding_tekst_fts ON melding FIELDS tekst FULLTEXT ANALYZER p2000_tri BM25;
 DEFINE TABLE IF NOT EXISTS node SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS push SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS fcm SCHEMALESS;
@@ -393,13 +395,18 @@ pub async fn meldingen(db: &Db, f: &Filter) -> Result<Vec<Melding>> {
     if na.is_some() {
         waar.push("tijd >= $na".into());
     }
-    // Zoekexpressie (EN/OF/NIET, haakjes; zie `p2000_model::zoek`): elke term wordt een eigen parameter $z0, $z1, …
+    // Zoekexpressie (EN/OF/NIET, haakjes; zie `p2000_model::zoek`): trigrams via `melding_tekst_fts` met
+    // `string::contains` als exacte nafilter; elke term wordt een eigen parameter $z0, $z1, …
     let mut termen: Vec<String> = Vec::new();
+    let mut fts_n = 0;
     if let Some(z) = f.zoek.as_deref().and_then(Zoek::parse) {
-        waar.push(z.sql(&mut |t| {
-            termen.push(t.to_string());
-            format!("$z{}", termen.len() - 1)
-        }));
+        waar.push(z.sql_fts(
+            &mut |t| {
+                termen.push(t.to_string());
+                format!("$z{}", termen.len() - 1)
+            },
+            &mut fts_n,
+        ));
     }
     // Builder-filter: waarden als $b0, $b1, … (alleen bekende velden/operatoren, zie vraag.rs)
     let mut bwaarden: Vec<Value> = Vec::new();

@@ -220,6 +220,62 @@ impl Zoek {
             Zoek::Niet(z) => format!("!{}", z.sql(waarde)),
         }
     }
+
+    /// SurrealQL-voorwaarde die de trigram full-text-index (`melding_tekst_fts`, `ngram(3, 3)`) gebruikt voor
+    /// positieve zoektermen met ASCII-alfanumerieke stukken van ≥ 3 tekens. De index krijgt letterlijke strings
+    /// (met een gebonden parameter kiest SurrealDB 3 een volledige scan); `string::contains` blijft als exacte
+    /// nafilter zodat de uitkomst identiek is aan [`sql`]. `teller` geeft elke `@n@`-clausule een uniek nummer.
+    pub fn sql_fts(&self, waarde: &mut dyn FnMut(&str) -> String, teller: &mut usize) -> String {
+        self.sql_fts_inner(waarde, teller, false)
+    }
+
+    fn sql_fts_inner(&self, waarde: &mut dyn FnMut(&str) -> String, teller: &mut usize, negatief: bool) -> String {
+        match self {
+            Zoek::Term(t) => {
+                let exact = format!("string::contains({HOOI_SQL}, {})", waarde(t));
+                if negatief {
+                    return exact;
+                }
+                let trigrams = zoek_trigrams(t);
+                if trigrams.is_empty() {
+                    return exact;
+                }
+                let mut delen: Vec<String> = trigrams
+                    .into_iter()
+                    .map(|g| {
+                        *teller += 1;
+                        format!("tekst @{}@ '{g}'", *teller)
+                    })
+                    .collect();
+                delen.push(exact);
+                format!("({})", delen.join(" AND "))
+            }
+            Zoek::En(v) => format!("({})", v.iter().map(|z| z.sql_fts_inner(waarde, teller, negatief)).collect::<Vec<_>>().join(" AND ")),
+            Zoek::Of(v) => format!("({})", v.iter().map(|z| z.sql_fts_inner(waarde, teller, negatief)).collect::<Vec<_>>().join(" OR ")),
+            Zoek::Niet(z) => format!("!{}", z.sql_fts_inner(waarde, teller, !negatief)),
+        }
+    }
+}
+
+/// Kiest maximaal drie gespreide ASCII-trigrams uit `t` (alleen `[a-z0-9]`, dus injectieveilig als SurrealQL-literal).
+fn zoek_trigrams(t: &str) -> Vec<String> {
+    let mut alle = Vec::new();
+    for stuk in t.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let b = stuk.as_bytes();
+        if b.len() >= 3 {
+            for w in b.windows(3) {
+                let g = std::str::from_utf8(w).unwrap_or_default().to_ascii_lowercase();
+                if !alle.contains(&g) {
+                    alle.push(g);
+                }
+            }
+        }
+    }
+    if alle.len() <= 3 {
+        return alle;
+    }
+    let last = alle.len() - 1;
+    vec![alle[0].clone(), alle[last / 2].clone(), alle[last].clone()]
 }
 
 /// Alleen de meldingtekst, kleine letters.
@@ -263,6 +319,25 @@ mod tests {
         // Kleine "of" is gewoon een zoekwoord; rommel breekt niets
         assert_eq!(Zoek::parse("of"), Some(t("of")));
         assert_eq!(Zoek::parse("|| a ) ( b !"), Some(Zoek::En(vec![t("a"), t("b")])));
+    }
+
+    #[test]
+    fn sql_fts_gebruikt_trigrams_maar_niet_onder_negatie() {
+        let z = Zoek::parse("gebouwbrand !test").unwrap();
+        let mut i = 0;
+        let mut n = 0;
+        let s = z.sql_fts(&mut |_| { let k = format!("$z{i}"); i += 1; k }, &mut n);
+        assert_eq!(s, "((tekst @1@ 'geb' AND tekst @2@ 'uwb' AND tekst @3@ 'and' AND string::contains(string::lowercase(tekst), $z0)) AND !string::contains(string::lowercase(tekst), $z1))");
+        assert_eq!(n, 3);
+        // Korte term (< 3 tekens) valt terug op substring
+        let mut i = 0;
+        let mut n = 0;
+        let s = Zoek::parse("a1").unwrap().sql_fts(&mut |_| { let k = format!("$z{i}"); i += 1; k }, &mut n);
+        assert_eq!(s, "string::contains(string::lowercase(tekst), $z0)");
+        assert_eq!(n, 0);
+        // Vreemde tekens lekken niet door in de literal
+        let g = zoek_trigrams("a'; DELETE melding; -- bcd");
+        assert!(g.iter().all(|x| x.len() == 3 && x.bytes().all(|b| b.is_ascii_alphanumeric())), "{g:?}");
     }
 
     #[test]

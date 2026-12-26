@@ -88,6 +88,12 @@ struct Args {
     /// Print een nieuw VAPID-sleutelpaar (PRIV/PUB, base64url) en stop; voor de push-configuratie.
     #[arg(long, default_value_t = false)]
     vapid_genereer: bool,
+
+    /// Optioneel lokaal JSON-bestand met opstelpunten/masten voor de kaartlaag `/api/masten`
+    /// (`[{naam, lat, lon, soort?, hoogte_m?, notitie?}]`). C2000/P2000 staat niet in het Antenneregister;
+    /// zonder bestand geeft `/api/masten` een lege lijst terug.
+    #[arg(long, env = "P2000WEB_MASTEN")]
+    masten_pad: Option<PathBuf>,
 }
 
 struct State {
@@ -98,6 +104,7 @@ struct State {
     vapid: Option<push::Vapid>,
     fcm: Option<std::sync::Arc<fcm::Fcm>>,
     stats: Arc<db::StatsCache>,
+    masten: Arc<Vec<serde_json::Value>>,
 }
 
 /// De alleen-lezen gebruiker, voor query's van bezoekers.
@@ -157,7 +164,31 @@ async fn wasm(req: HttpRequest, dir: PathBuf) -> actix_web::Result<HttpResponse>
     };
     let mut res = f.set_content_type("application/wasm".parse().expect("mime")).into_response(&req);
     res.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=300"));
     Ok(res)
+}
+
+#[get("/masten")]
+async fn api_masten(st: web::Data<State>) -> impl Responder {
+    web::Json(st.masten.as_ref().clone())
+}
+
+fn laad_masten(pad: Option<&std::path::Path>) -> Vec<serde_json::Value> {
+    let Some(p) = pad else { return Vec::new() };
+    let Ok(raw) = std::fs::read_to_string(p) else {
+        warn!("masten-bestand niet leesbaar: {}", p.display());
+        return Vec::new();
+    };
+    match serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
+        Ok(v) => {
+            info!("masten: {} opstelpunten geladen uit {}", v.len(), p.display());
+            v
+        }
+        Err(e) => {
+            warn!("masten-bestand {}: {e}", p.display());
+            Vec::new()
+        }
+    }
 }
 
 #[get("/meldingen")]
@@ -830,7 +861,8 @@ async fn main() -> Result<()> {
             }
         });
     }
-    let state = web::Data::new(State { db, lezer, live: live_tx, helis, vapid, fcm, stats });
+    let masten = Arc::new(laad_masten(args.masten_pad.as_deref()));
+    let state = web::Data::new(State { db, lezer, live: live_tx, helis, vapid, fcm, stats, masten });
     let static_dir = args.static_dir.clone();
     if !static_dir.join("index.html").exists() {
         warn!("geen frontend in {} (index.html ontbreekt)", static_dir.display());
@@ -841,7 +873,7 @@ async fn main() -> Result<()> {
             .app_data(state.clone())
             .wrap(middleware::Compress::default())
             // Publieke, alleen-lezen data: ook bruikbaar vanuit webpagina's op andere domeinen
-            .service(web::scope("/api").wrap(middleware::DefaultHeaders::new().add(("Access-Control-Allow-Origin", "*"))).service(api_meldingen).service(api_bundel).service(api_melding).service(api_lopend).service(api_rss).service(api_helikopters).service(api_nodes).service(api_stats).service(api_live).service(api_sse).service(api_query).service(api_tabel).service(api_push_sleutel).service(api_push_aanmelden).service(api_push_afmelden).service(api_fcm_aanmelden).service(api_fcm_afmelden).service(api_fcm_test).service(api_feed).service(api_img).service(api_builder_get).service(api_builder_post))
+            .service(web::scope("/api").wrap(middleware::DefaultHeaders::new().add(("Access-Control-Allow-Origin", "*"))).service(api_meldingen).service(api_bundel).service(api_melding).service(api_lopend).service(api_rss).service(api_helikopters).service(api_nodes).service(api_masten).service(api_stats).service(api_live).service(api_sse).service(api_query).service(api_tabel).service(api_push_sleutel).service(api_push_aanmelden).service(api_push_afmelden).service(api_fcm_aanmelden).service(api_fcm_afmelden).service(api_fcm_test).service(api_feed).service(api_img).service(api_builder_get).service(api_builder_post))
             // Deelbare pagina's met OpenGraph-preview (vóór de statische bestanden)
             .service(deel_melding_kaart)
             .service(deel_incident_kaart)

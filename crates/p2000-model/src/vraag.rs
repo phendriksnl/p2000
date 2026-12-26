@@ -377,14 +377,19 @@ impl Voorwaarde {
                     format!("{x} >= time::now() - duration::from_mins({})", p(json!((uren * 60.0).round() as i64)))
                 }
                 op => {
-                    nodig(w.as_str().is_some_and(|s| !s.trim().is_empty()))?;
+                    let ruw = w.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| format!("ongeldige waarde bij '{}'", v.naam))?;
                     let teken = match op {
                         Op::Groter => ">",
                         Op::GroterGelijk => ">=",
                         Op::Kleiner => "<",
                         _ => "<=",
                     };
-                    format!("{x} {teken} <datetime>{}", p(w))
+                    // `d'...'`-literal in plaats van `<datetime>$b`: met een cast gebruikt SurrealDB 3 de index op
+                    // `tijd` niet als bereik. Alleen strikt gevalideerde ISO-datums/tijden toestaan (injectieveilig).
+                    match tijd_literal(ruw) {
+                        Some(lit) => format!("{x} {teken} {lit}"),
+                        None => format!("{x} {teken} <datetime>{}", p(w)),
+                    }
                 }
             },
             Soort::Bool => {
@@ -636,6 +641,28 @@ fn van_base64url(s: &str) -> Option<Vec<u8>> {
     Some(uit)
 }
 
+/// Zet een strikt gevalideerde datum (`YYYY-MM-DD`) of RFC 3339-tijdstip om naar een SurrealQL `d'...'`-literal,
+/// zodat SurrealDB 3 de index op `tijd` gebruikt in plaats van een volledige scan door `<datetime>$param`.
+fn tijd_literal(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let cijfer = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+    let datum_ok = b.len() >= 10
+        && cijfer(0) && cijfer(1) && cijfer(2) && cijfer(3)
+        && b[4] == b'-' && cijfer(5) && cijfer(6)
+        && b[7] == b'-' && cijfer(8) && cijfer(9);
+    if !datum_ok {
+        return None;
+    }
+    if b.len() == 10 {
+        return Some(format!("d'{s}T00:00:00Z'"));
+    }
+    let tijd_ok = b.len() >= 17
+        && (b[10] == b'T' || b[10] == b' ')
+        && b[11..].iter().all(|c| c.is_ascii_digit() || matches!(*c, b':' | b'.' | b'+' | b'-' | b'Z'))
+        && (s.ends_with('Z') || b.len() >= 22);
+    tijd_ok.then(|| format!("d'{}'", s.replacen(' ', "T", 1)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -705,6 +732,21 @@ mod tests {
         assert_eq!(waarde_uit_tekst(Soort::Tekst, Op::Is, " Amstelveen "), json!("amstelveen"));
         assert_eq!(waarde_uit_tekst(Soort::Tijd, Op::LaatsteUren, "1,5"), json!(1.5));
         assert_eq!(waarde_uit_tekst(Soort::Tijd, Op::GroterGelijk, "2026-11-19"), json!("2026-11-19"));
+    }
+
+    #[test]
+    fn tijd_gebruikt_literal() {
+        let v: Vraag = serde_json::from_value(json!({"filter":{"regels":[
+            {"veld":"tijd","op":"groter_gelijk","waarde":"2026-11-19"},
+            {"veld":"tijd","op":"kleiner","waarde":"2026-11-20T12:30:00Z"}
+        ]}}))
+        .unwrap();
+        let (sql, p) = params(&v);
+        assert!(sql.contains("tijd >= d'2026-11-19T00:00:00Z'"), "{sql}");
+        assert!(sql.contains("tijd < d'2026-11-20T12:30:00Z'"), "{sql}");
+        assert!(p.is_empty(), "{p:?}");
+        // Injectiepoging valt terug op parameterbinding
+        assert_eq!(tijd_literal("2026-11-19'; DELETE melding"), None);
     }
 
     #[test]
