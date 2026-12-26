@@ -200,6 +200,10 @@ pub enum Inbox {
     Kazernes(Result<Vec<(f64, f64, String)>, String>),
     /// Ziekenhuizen en SEH (`/api/ziekenhuizen`, OpenStreetMap).
     Ziekenhuizen(Result<Vec<(f64, f64, String, bool)>, String>),
+    /// Politiebureaus (`/api/politie`, OpenStreetMap).
+    Politie(Result<Vec<(f64, f64, String)>, String>),
+    /// KNRM- en reddingsstations (`/api/redding`, OpenStreetMap).
+    Redding(Result<Vec<(f64, f64, String)>, String>),
     /// Open-Meteo wind- en neerslagrooster over Nederland (Windy-stijl vectorlaag).
     Wind(Result<crate::wind::WindVeld, String>),
     /// Open-Meteo luchtkwaliteit (PM2.5, PM10, NO₂, European AQI).
@@ -417,6 +421,14 @@ pub struct App {
     ziekenhuizen: Vec<(f64, f64, String, bool)>,
     ziekenhuizen_tonen: bool,
     ziekenhuizen_gehaald: bool,
+    /// Politiebureaus (`/api/politie`, OpenStreetMap).
+    politie: Vec<(f64, f64, String)>,
+    politie_tonen: bool,
+    politie_gehaald: bool,
+    /// KNRM- en reddingsstations (`/api/redding`, OpenStreetMap).
+    redding: Vec<(f64, f64, String)>,
+    redding_tonen: bool,
+    redding_gehaald: bool,
     /// Pushfilter (Android): welke meldingen een notificatie geven.
     push: PushInstelling,
     /// Instellingenvenster voor de push openklappen.
@@ -641,6 +653,12 @@ impl App {
             ziekenhuizen: Vec::new(),
             ziekenhuizen_tonen: cc.storage.and_then(|st| eframe::get_value(st, "ziekenhuizen_tonen")).unwrap_or(false),
             ziekenhuizen_gehaald: false,
+            politie: Vec::new(),
+            politie_tonen: cc.storage.and_then(|st| eframe::get_value(st, "politie_tonen")).unwrap_or(false),
+            politie_gehaald: false,
+            redding: Vec::new(),
+            redding_tonen: cc.storage.and_then(|st| eframe::get_value(st, "redding_tonen")).unwrap_or(false),
+            redding_gehaald: false,
             push: cc.storage.and_then(|st| eframe::get_value(st, "push")).unwrap_or_default(),
             push_venster: false,
             push_capcodes_in: String::new(),
@@ -823,6 +841,10 @@ impl App {
                 Inbox::Kazernes(Err(_)) => {}
                 Inbox::Ziekenhuizen(Ok(v)) => self.ziekenhuizen = v,
                 Inbox::Ziekenhuizen(Err(_)) => {}
+                Inbox::Politie(Ok(v)) => self.politie = v,
+                Inbox::Politie(Err(_)) => {}
+                Inbox::Redding(Ok(v)) => self.redding = v,
+                Inbox::Redding(Err(_)) => {}
                 Inbox::Wind(Ok(v)) => self.wind_veld = Some(v),
                 Inbox::Wind(Err(_)) => {}
                 Inbox::Lucht(Ok(v)) => self.lucht_veld = Some(v),
@@ -1282,12 +1304,16 @@ struct Masten {
     lijst: Vec<Mast>,
 }
 
-/// Brandweerkazernes uit OpenStreetMap (`/api/kazernes`): rode stip/badge, label bij inzoomen of hover.
-struct KazernesLaag {
+/// Brandweerkazernes (`/api/kazernes`), politiebureaus (`/api/politie`) of reddingsstations (`/api/redding`):
+/// rustige stippen uitgezoomd, afgerond blokje ingezoomd, label bij voldoende zoom of hover.
+struct HulpdienstLaag {
     lijst: Vec<(f64, f64, String)>,
+    kleur: Color32,
+    label_zoom: f64,
+    stip_zoom: f64,
 }
 
-impl Plugin for KazernesLaag {
+impl Plugin for HulpdienstLaag {
     fn run(self: Box<Self>, ui: &mut egui::Ui, response: &egui::Response, projector: &Projector, memory: &MapMemory) {
         if self.lijst.is_empty() {
             return;
@@ -1295,21 +1321,20 @@ impl Plugin for KazernesLaag {
         let painter = ui.painter().with_clip_rect(response.rect);
         let muis = response.hover_pos();
         let zoom = memory.zoom();
-        let toon_labels = zoom >= 12.5;
-        let stip_modus = zoom < 10.0;
-        let rood = Color32::from_rgb(220, 58, 62);
+        let toon_labels = zoom >= self.label_zoom;
+        let stip_modus = zoom < self.stip_zoom;
         for (lat, lon, naam) in &self.lijst {
             let p = projector.project(lon_lat(*lon, *lat)).to_pos2();
             if !response.rect.expand(24.0).contains(p) {
                 continue;
             }
             let hover = if stip_modus {
-                painter.circle(p, 2.8, rood, Stroke::new(0.6, Color32::from_black_alpha(180)));
+                painter.circle(p, 2.8, self.kleur, Stroke::new(0.6, Color32::from_black_alpha(180)));
                 muis.is_some_and(|mu| mu.distance(p) < 6.0)
             } else {
                 let r = if zoom >= 12.0 { 6.5 } else { 5.0 };
                 let sq = egui::Rect::from_center_size(p, egui::vec2(r * 2.0, r * 2.0));
-                painter.rect(sq, 2.5, rood, Stroke::new(1.2, Color32::WHITE), egui::StrokeKind::Outside);
+                painter.rect(sq, 2.5, self.kleur, Stroke::new(1.2, Color32::WHITE), egui::StrokeKind::Outside);
                 muis.is_some_and(|mu| mu.distance(p) < r + 4.0)
             };
             if toon_labels || hover {
@@ -2720,6 +2745,14 @@ impl App {
             self.ziekenhuizen_gehaald = true;
             self.haal(ui.ctx(), "/api/ziekenhuizen", Inbox::Ziekenhuizen);
         }
+        if self.politie_tonen && !self.politie_gehaald {
+            self.politie_gehaald = true;
+            self.haal(ui.ctx(), "/api/politie", Inbox::Politie);
+        }
+        if self.redding_tonen && !self.redding_gehaald {
+            self.redding_gehaald = true;
+            self.haal(ui.ctx(), "/api/redding", Inbox::Redding);
+        }
         let mut klik = None;
         let nl = lon_lat(5.29, 52.13);
         // Rookpluim-/gaswolk-kegel bij geselecteerde brand-/stank-/gevaarlijke-stofmelding (weer van de melding of live windveld)
@@ -2773,8 +2806,25 @@ impl App {
         let map = map
             .with_plugin(Posten { lijnen })
             .with_plugin(Masten { lijst: if self.masten_tonen { self.masten.clone() } else { Vec::new() } })
-            .with_plugin(KazernesLaag { lijst: if self.kazernes_tonen { self.kazernes.clone() } else { Vec::new() } })
+            .with_plugin(HulpdienstLaag {
+                lijst: if self.kazernes_tonen { self.kazernes.clone() } else { Vec::new() },
+                kleur: Color32::from_rgb(220, 58, 62),
+                label_zoom: 12.5,
+                stip_zoom: 10.0,
+            })
             .with_plugin(ZiekenhuizenLaag { lijst: if self.ziekenhuizen_tonen { self.ziekenhuizen.clone() } else { Vec::new() } })
+            .with_plugin(HulpdienstLaag {
+                lijst: if self.politie_tonen { self.politie.clone() } else { Vec::new() },
+                kleur: Color32::from_rgb(40, 110, 230),
+                label_zoom: 12.5,
+                stip_zoom: 10.0,
+            })
+            .with_plugin(HulpdienstLaag {
+                lijst: if self.redding_tonen { self.redding.clone() } else { Vec::new() },
+                kleur: Color32::from_rgb(255, 140, 0),
+                label_zoom: 11.0,
+                stip_zoom: 8.5,
+            })
             .with_plugin(Helis { lijst: if self.helis_tonen { self.helis.clone() } else { Vec::new() } });
         // Warmtekaart vervangt de losse markers (anders te druk); anders de gewone markers.
         if self.warmtekaart {
@@ -2916,6 +2966,12 @@ impl App {
                                 let zkh_lbl = if self.ziekenhuizen_gehaald { format!("ziekenhuizen ({})", self.ziekenhuizen.len()) } else { "ziekenhuizen".to_string() };
                                 ui.checkbox(&mut self.ziekenhuizen_tonen, RichText::new(zkh_lbl).small())
                                     .on_hover_text("ziekenhuizen en SEH (rood) uit OpenStreetMap (/api/ziekenhuizen, ODbL)");
+                                let pol_lbl = if self.politie_gehaald { format!("politie ({})", self.politie.len()) } else { "politie".to_string() };
+                                ui.checkbox(&mut self.politie_tonen, RichText::new(pol_lbl).small())
+                                    .on_hover_text("politiebureaus uit OpenStreetMap (/api/politie, ODbL)");
+                                let red_lbl = if self.redding_gehaald { format!("KNRM/redding ({})", self.redding.len()) } else { "KNRM/redding".to_string() };
+                                ui.checkbox(&mut self.redding_tonen, RichText::new(red_lbl).small())
+                                    .on_hover_text("KNRM- en reddingsstations uit OpenStreetMap (/api/redding, ODbL)");
                                 ui.checkbox(&mut self.verkeer_tonen, RichText::new("verkeer").small())
                                     .on_hover_text("live files en wegwerkzaamheden langs de weg (ANWB via /api/verkeer)");
                                 let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
@@ -3867,6 +3923,8 @@ impl eframe::App for App {
         eframe::set_value(storage, "masten_tonen", &self.masten_tonen);
         eframe::set_value(storage, "kazernes_tonen", &self.kazernes_tonen);
         eframe::set_value(storage, "ziekenhuizen_tonen", &self.ziekenhuizen_tonen);
+        eframe::set_value(storage, "politie_tonen", &self.politie_tonen);
+        eframe::set_value(storage, "redding_tonen", &self.redding_tonen);
         eframe::set_value(storage, "builder_vraag", &self.builder.vraag);
         eframe::set_value(storage, "builder_opgeslagen", &self.builder.opgeslagen);
     }
