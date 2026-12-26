@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use chrono::{DateTime, Local, Utc};
-use egui::{Color32, RichText};
+use egui::{Color32, Pos2, RichText, Stroke};
 use p2000_model::api::{adres, diep_link, voeg_in, Actie, Heli, Inzet, LiveEvent, Melding, NodeStatus, QueryUitkomst, Stats};
 use p2000_model::{regio, Prio};
 use p2000_model::vraag::Vraag;
@@ -396,6 +396,8 @@ pub struct App {
     scanner_spreek: bool,
     /// Warmtekaart-laag op de kaart (dichtheid van meldingen).
     warmtekaart: bool,
+    /// Legenda van de iconen op de kaart open.
+    legenda: bool,
     /// Textuur van de warmtekaart (blijft tussen frames bestaan zodat hij geldig is bij het tekenen).
     warmte_tex: Option<egui::TextureHandle>,
     /// Buienradar-overlay (RainViewer) op de kaart.
@@ -566,6 +568,7 @@ impl App {
             scanner: false,
             scanner_spreek: cc.storage.and_then(|st| eframe::get_value(st, "scanner_spreek")).unwrap_or(false),
             warmtekaart: cc.storage.and_then(|st| eframe::get_value(st, "warmtekaart")).unwrap_or(false),
+            legenda: false,
             warmte_tex: None,
             buienradar: cc.storage.and_then(|st| eframe::get_value(st, "buienradar")).unwrap_or(false),
             radar_pad: String::new(),
@@ -1227,33 +1230,196 @@ impl Plugin for Warmtekaart<'_> {
     }
 }
 
-struct Markers<'a> {
-    punten: Vec<(Position, Color32, String, bool)>,
-    klik: &'a mut Option<String>,
+/// Legenda: kleuren per discipline, gloed en clusters, en het icoon van elke soort.
+fn legenda(ui: &mut egui::Ui) {
+    ui.set_max_width(440.0);
+    ui.horizontal_wrapped(|ui| {
+        for d in ["ambulance", "brandweer", "politie", "knrm", "onbekend"] {
+            crate::iconen::klein(ui, None, discipline_kleur(d), 14.0);
+            ui.label(RichText::new(d).small());
+        }
+    });
+    ui.label(RichText::new("Gloed: minder dan 15 minuten oud. Cijfer: meldingen dicht bij elkaar (klik om in te zoomen); \
+        de ring toont de verdeling over de disciplines.").small().weak());
+    let grijs = Color32::from_gray(90);
+    egui::ScrollArea::vertical().max_height(260.0).id_salt("p2000-legenda").show(ui, |ui| {
+        egui::Grid::new("p2000-legenda-grid").num_columns(4).spacing([6.0, 3.0]).show(ui, |ui| {
+            let mut soorten: Vec<_> = p2000_model::incident::soorten().collect();
+            soorten.sort_by_key(|s| s.1);
+            for (k, (code, naam)) in soorten.into_iter().enumerate() {
+                crate::iconen::klein(ui, Some(code), grijs, 16.0);
+                ui.label(RichText::new(naam).small());
+                if k % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+    });
 }
 
+/// Kaartpunt voor een melding: kleur van de discipline, icoon van de soort, gloed als hij minder dan 15 minuten oud is.
+fn kaartpunt(m: &Melding, pos: Position, sel: bool) -> Punt {
+    let vers = leeftijd_s(&m.tijd).map_or(0.0, |s| (1.0 - s as f32 / 900.0).clamp(0.0, 1.0));
+    let soort = m.incident.as_deref();
+    let naam = soort.map(p2000_model::incident::soort_naam).filter(|n| !n.is_empty()).unwrap_or(&m.discipline);
+    let mut tekst: String = m.tekst.chars().take(70).collect();
+    if m.tekst.chars().count() > 70 {
+        tekst.push('…');
+    }
+    Punt {
+        pos,
+        kleur: discipline_kleur(&m.discipline),
+        icoon: crate::iconen::voor(soort),
+        id: m.id.clone(),
+        sel,
+        vers,
+        dekking: 1.0,
+        label: format!("{} · {} — {tekst}", tijd_kort(&m.tijd), naam),
+    }
+}
+
+/// Eén melding op de kaart.
+struct Punt {
+    pos: Position,
+    kleur: Color32,
+    icoon: usize,
+    id: String,
+    sel: bool,
+    /// 0..1: hoe vers (gloed), 0 = ouder dan een kwartier.
+    vers: f32,
+    /// 0..1: dekking (replay).
+    dekking: f32,
+    /// Tooltip.
+    label: String,
+}
+
+/// Wat er op de kaart is aangeklikt.
+enum KaartKlik {
+    Melding(String),
+    /// Cluster: inzoomen op dit midden.
+    Cluster(Position),
+}
+
+/// Markers op de kaart: pins met een icoon per soort; dicht op elkaar (uitgezoomd) worden het clusters met het aantal
+/// en een ring per discipline. Vanaf `ZOOM_LOS` geen clusters meer; pins op dezelfde plek (woonplaatscentrum) waaieren
+/// dan uit.
+struct Markers<'a> {
+    punten: Vec<Punt>,
+    klik: &'a mut Option<KaartKlik>,
+}
+
+const ZOOM_LOS: f64 = 13.0;
+const CLUSTER_PX: f32 = 38.0;
+
 impl Plugin for Markers<'_> {
-    fn run(self: Box<Self>, ui: &mut egui::Ui, response: &egui::Response, projector: &Projector, _: &MapMemory) {
-        let painter = ui.painter();
+    fn run(self: Box<Self>, ui: &mut egui::Ui, response: &egui::Response, projector: &Projector, memory: &MapMemory) {
+        let tex = crate::iconen::textuur(ui.ctx());
+        let painter = ui.painter().with_clip_rect(response.rect);
+        let tijd = ui.input(|i| i.time);
         let muis = response.hover_pos();
-        let mut beste: Option<(f32, &String)> = None;
-        // Geselecteerde als laatste, zodat hij bovenop ligt
-        let mut punten: Vec<_> = self.punten.iter().collect();
-        punten.sort_by_key(|p| p.3);
-        for (pos, kleur, id, sel) in punten {
-            let p = projector.project(*pos).to_pos2();
-            let r = if *sel { 9.0 } else { 6.0 };
-            painter.circle(p, r, *kleur, egui::Stroke::new(if *sel { 3.0 } else { 1.5 }, Color32::BLACK));
-            if let Some(m) = muis {
-                let d = m.distance(p);
-                if d < r + 4.0 && beste.is_none_or(|(bd, _)| d < bd) {
-                    beste = Some((d, id));
+        // Schermposities; geselecteerde los en als laatste (bovenop)
+        let mut punten: Vec<(Pos2, &Punt)> = self.punten.iter().map(|p| (projector.project(p.pos).to_pos2(), p)).collect();
+        punten.sort_by_key(|p| p.1.sel);
+        let mut losse: Vec<(Pos2, &Punt)> = Vec::new();
+        // (midden op scherm, leden)
+        let mut clusters: Vec<(Pos2, Vec<(Pos2, &Punt)>)> = Vec::new();
+        if memory.zoom() < ZOOM_LOS {
+            for (p, m) in punten {
+                if m.sel {
+                    losse.push((p, m));
+                    continue;
+                }
+                match clusters.iter_mut().find(|c| c.0.distance(p) < CLUSTER_PX) {
+                    Some(c) => {
+                        c.1.push((p, m));
+                        let n = c.1.len() as f32;
+                        c.0 = c.0 + (p - c.0) / n;
+                    }
+                    None => clusters.push((p, vec![(p, m)])),
+                }
+            }
+            for c in clusters.iter_mut().filter(|c| c.1.len() == 1) {
+                losse.push(c.1[0]);
+                c.1.clear();
+            }
+            clusters.retain(|c| !c.1.is_empty());
+        } else {
+            // Uitwaaieren: pins op (bijna) dezelfde plek in een kring
+            let mut groepen: Vec<(Pos2, Vec<&Punt>)> = Vec::new();
+            for (p, m) in punten {
+                match groepen.iter_mut().find(|g| g.0.distance(p) < 3.0) {
+                    Some(g) => g.1.push(m),
+                    None => groepen.push((p, vec![m])),
+                }
+            }
+            for (p, leden) in groepen {
+                let n = leden.len();
+                let straal = if n > 1 { 14.0 + 2.5 * n as f32 } else { 0.0 };
+                if n > 1 {
+                    painter.circle_stroke(p, straal, Stroke::new(1.0, Color32::from_white_alpha(90)));
+                }
+                for (k, m) in leden.into_iter().enumerate() {
+                    let a = std::f32::consts::TAU * k as f32 / n as f32 - std::f32::consts::FRAC_PI_2;
+                    let q = p + egui::vec2(a.cos(), a.sin()) * straal;
+                    if n > 1 {
+                        painter.line_segment([p, q], Stroke::new(1.0, Color32::from_white_alpha(90)));
+                    }
+                    losse.push((q, m));
+                }
+            }
+            losse.sort_by_key(|p| p.1.sel);
+        }
+        let mut beste: Option<(f32, usize)> = None; // index: clusters eerst, dan losse
+        let mut vers_aan = false;
+        for (i, (c, leden)) in clusters.iter().enumerate() {
+            let mut aandelen: Vec<(Color32, usize)> = Vec::new();
+            for (_, m) in leden {
+                match aandelen.iter_mut().find(|a| a.0 == m.kleur) {
+                    Some(a) => a.1 += 1,
+                    None => aandelen.push((m.kleur, 1)),
+                }
+            }
+            aandelen.sort_by_key(|a| std::cmp::Reverse(a.1));
+            let vers = leden.iter().map(|m| m.1.vers).fold(0.0, f32::max);
+            vers_aan |= vers > 0.0;
+            crate::iconen::cluster(&painter, *c, &aandelen, vers, tijd);
+            if let Some(d) = muis.map(|m| m.distance(*c)) {
+                if d < 20.0 && beste.is_none_or(|(bd, _)| d < bd) {
+                    beste = Some((d, i));
                 }
             }
         }
-        if response.clicked() {
-            if let Some((_, id)) = beste {
-                *self.klik = Some(id.clone());
+        for (i, (p, m)) in losse.iter().enumerate() {
+            vers_aan |= m.vers > 0.0;
+            let pin = crate::iconen::Pin { kleur: m.kleur, icoon: m.icoon, vers: m.vers, geselecteerd: m.sel, dekking: m.dekking };
+            crate::iconen::pin(&painter, &tex, *p, &pin, tijd);
+            if let Some(d) = muis.map(|mu| mu.distance(crate::iconen::kop(*p, m.sel))) {
+                if d < crate::iconen::straal(m.sel) + 3.0 && beste.is_none_or(|(bd, _)| d < bd) {
+                    beste = Some((d, clusters.len() + i));
+                }
+            }
+        }
+        if vers_aan {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        let Some((_, i)) = beste else { return };
+        if i < clusters.len() {
+            let leden = &clusters[i].1;
+            let mut tekst = format!("{} meldingen — klik om in te zoomen", leden.len());
+            for (_, m) in leden.iter().take(6) {
+                tekst.push_str(&format!("\n{}", m.label));
+            }
+            response.clone().on_hover_text_at_pointer(tekst);
+            if response.clicked() {
+                let n = leden.len() as f64;
+                let (lat, lon) = leden.iter().fold((0.0, 0.0), |a, (_, m)| (a.0 + m.pos.y() / n, a.1 + m.pos.x() / n));
+                *self.klik = Some(KaartKlik::Cluster(lon_lat(lon, lat)));
+            }
+        } else {
+            let m = losse[i - clusters.len()].1;
+            response.clone().on_hover_text_at_pointer(&m.label);
+            if response.clicked() {
+                *self.klik = Some(KaartKlik::Melding(m.id.clone()));
             }
         }
     }
@@ -1702,6 +1868,7 @@ impl App {
                                     .on_hover_text(format!("{} ({})", l.naam, l.precisie));
                             }
                             if let Some(i) = &m.incident {
+                                crate::iconen::klein(ui, Some(i), discipline_kleur(&m.discipline), 15.0);
                                 ui.label(RichText::new(p2000_model::incident::soort_naam(i)).small().strong().color(amber(ui)));
                             }
                             if let (Some(b), Some(n)) = (&m.bundel, m.bundel_n.filter(|n| *n >= 2)) {
@@ -1834,6 +2001,7 @@ impl App {
                                     ui.label(RichText::new(tijd_kort(&m.tijd)).monospace());
                                     badge(ui, &m.discipline, discipline_kleur(&m.discipline));
                                     if let Some(s) = &m.incident {
+                                        crate::iconen::klein(ui, Some(s), discipline_kleur(&m.discipline), 15.0);
                                         ui.label(RichText::new(p2000_model::incident::soort_naam(s)).small().strong());
                                     }
                                 });
@@ -1885,8 +2053,10 @@ impl App {
                 .zichtbaar()
                 .filter_map(|(m, vers)| {
                     let p = geo::positie(m, &self.geo)?;
-                    let kleur = discipline_kleur(&m.discipline).gamma_multiply(0.25 + 0.75 * vers);
-                    Some((p, kleur, m.id.clone(), self.geselecteerd.as_deref() == Some(&m.id)))
+                    let mut punt = kaartpunt(m, p, self.geselecteerd.as_deref() == Some(&m.id));
+                    punt.dekking = 0.3 + 0.7 * vers;
+                    punt.vers = ((vers - 0.9) * 10.0).max(0.0);
+                    Some(punt)
                 })
                 .collect();
             zonder = self.replay.meldingen.iter().filter(|m| !geo::plaatsbaar(&m.1)).count();
@@ -1899,7 +2069,7 @@ impl App {
                 .iter()
                 .filter_map(|m| {
                     let p = geo::positie(m, &self.geo)?;
-                    Some((p, discipline_kleur(&m.discipline), m.id.clone(), self.geselecteerd.as_deref() == Some(&m.id)))
+                    Some(kaartpunt(m, p, self.geselecteerd.as_deref() == Some(&m.id)))
                 })
                 .collect();
             zonder = self.meldingen.len() - punten.len();
@@ -1936,7 +2106,7 @@ impl App {
             .with_plugin(Helis { lijst: if self.helis_tonen { self.helis.clone() } else { Vec::new() } });
         // Warmtekaart vervangt de losse markers (anders te druk); anders de gewone markers.
         if self.warmtekaart {
-            let warm_punten: Vec<Position> = punten.iter().map(|p| p.0).collect();
+            let warm_punten: Vec<Position> = punten.iter().map(|p| p.pos).collect();
             ui.add(map.with_plugin(Warmtekaart { punten: warm_punten, tex: &mut self.warmte_tex }));
         } else {
             ui.add(map.with_plugin(Markers { punten, klik: &mut klik }));
@@ -1969,7 +2139,12 @@ impl App {
                             .on_hover_text("dichtheid van de zichtbare meldingen als gekleurde waas");
                         ui.checkbox(&mut self.buienradar, RichText::new("🌧 buienradar").small())
                             .on_hover_text("neerslagradar (RainViewer) als overlay");
+                        ui.checkbox(&mut self.legenda, RichText::new("legenda").small()).on_hover_text("wat de iconen betekenen");
                     });
+                    if self.legenda {
+                        ui.separator();
+                        legenda(ui);
+                    }
                     if self.replay.aan {
                         ui.separator();
                         self.replay.ticker(ui, discipline_kleur);
@@ -1997,8 +2172,14 @@ impl App {
                 ),
             );
         }
-        if let Some(id) = klik {
-            self.geselecteerd = Some(id);
+        match klik {
+            Some(KaartKlik::Melding(id)) => self.geselecteerd = Some(id),
+            Some(KaartKlik::Cluster(p)) => {
+                let zoom = self.kaart.zoom();
+                self.kaart.center_at(p);
+                let _ = self.kaart.set_zoom((zoom + 2.0).min(ZOOM_LOS + 1.0).max(zoom + 1.0));
+            }
+            None => {}
         }
         // Details van de geselecteerde melding
         let gekozen = self.geselecteerd.as_ref().and_then(|id| {
@@ -2231,6 +2412,7 @@ impl App {
                                 ui.label(RichText::new(&l.woonplaats).strong());
                             }
                             if let Some(i) = &m.incident {
+                                crate::iconen::klein(ui, Some(i), discipline_kleur(&m.discipline), 15.0);
                                 ui.label(RichText::new(p2000_model::incident::soort_naam(i)).small().strong().color(amber(ui)));
                             }
                         });

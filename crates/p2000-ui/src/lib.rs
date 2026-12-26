@@ -7,6 +7,7 @@ pub mod api_docs;
 pub mod app;
 pub mod builder;
 pub mod geo;
+pub mod iconen;
 pub mod kaartlagen;
 pub mod replay;
 pub mod tabel;
