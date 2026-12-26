@@ -17,30 +17,33 @@ Werk fase voor fase. Vink af en noteer in het logboek onderaan.
 - [ ] Een week vergelijken met wat de T-Echo op `p2000/core/msg` zag (aantal, ontbrekende, verschillen in tekst);
       eerste 5 minuten: 18 (SDR) tegen 16 (T-Echo)
 - [x] Opnames maken (IQ per uur + multimon-uitvoer per dag), buiten git
-- [ ] Tweede RTL-SDR op een andere locatie (voor §3.3 van ML-DEMODULATOR: labels over twee plekken)
+- [x] Tweede RTL-SDR op een andere locatie (voor §3.3 van ML-DEMODULATOR: labels over twee plekken)
 
 ## Fase 2: eigen DSP (IQ → bits)
 
 - [x] Crate `flex-dsp`: u8-IQ → `C32`, mixen, decimeren (2 stappen naar 25,6 kS/s), FM-discriminator (met toestand
       tussen buffers), audio op 22 050 Hz in de schaal van `rtl_fm` (test: synthetische FSK → 0 bitfouten)
-- [ ] Klokherstel via de sync (marker `0xA6C6AAAA`), slicer → bits (polariteit: hogere frequentie = 0, gemeten)
+- [x] Klokherstel via de sync (`flex_dsp::framesync`): 16 deelsymboolposities, beste op de sync, matched filter;
+      zachte symbolen per frame (polariteit: in de sync lage frequentie = 1, in FIW/data hoge frequentie = 1)
 - [ ] Gereedschap: bits uit een opname dumpen (eerste versie als Python-proef, zie ML-DEMODULATOR §2)
-- [ ] Bron `rtl_tcp` (client) en bestand (`*.cu8`, `*.cs16`)
+- [ ] Bron `rtl_tcp` (client); bestand en stdin (`cu8`, `cs16`) werken: `flex-decoder --invoer cs16|cu8`
 
 ## Fase 3: eigen FLEX-framelaag
 
-- [ ] Sync zoeken; A-woordcodes en bitvolgorde verifiëren met opnames (`0x870C` = 1600/2 en de marker bevestigd
-      op 26-12-2026; de andere codes en de bitvolgorde van codewoorden nog niet)
-- [ ] FIW (cyclus/frame), BIW, de-interleaving van blokken
-- [ ] Korte adressen → capcode (verifiëren), lange adressen
-- [ ] Alfanumerieke berichten, fragmenten samenvoegen
-- [ ] BCH twee-bitcorrectie
+- [x] Sync zoeken; `0x870C` = 1600/2, marker en bitvolgorde (LSB-eerst) bevestigd met opnames; andere modi worden
+      herkend maar niet gedecodeerd (op P2000 niet gezien)
+- [x] FIW (cyclus/frame, klopt met de klok), BIW, de-interleaving van blokken (`flex::frame`)
+- [x] Korte adressen → capcode (zelfde capcodes als multimon-ng), groepsberichten; lange adressen nog niet gezien
+- [x] Alfanumerieke, numerieke en toonberichten; fragmenten worden doorgegeven (F/C/K), samenvoegen nog niet
+- [x] BCH twee-bitcorrectie
 - [ ] Zachte BCH (Chase-II) op LLR's: werkt met de klassieke én de ML-demodulator
-- [ ] Regressietest: eigen decoder vs. multimon-ng op alle lokale opnames (≥ 99 % gelijk)
+- [x] Regressietest: eigen decoder vs. multimon-ng op de eerste opnames: 175/176 gelijk, plus 8 berichten die
+      multimon-ng mist (hij stopt een frame na een leeg blok) en 1 die hij afkapt
 
 ## Fase 4: één binary in het homelab
 
-- [ ] Feature `zenoh`: publiceren op `p2000/<node>/msg`; `p2000/<node>/status` (voorstel)
+- [x] Feature `zenoh` (standaard aan): `--zenoh tcp/<router>:7447` publiceert op `p2000/<node>/msg` en (live)
+      `p2000/<node>/status`; `--invoer json` stuurt eerdere JSON-regels opnieuw uit
 - [ ] Feature `amqp` (optioneel)
 - [ ] Nix-pakket + NixOS-module (systemd, `DynamicUser`, toegang tot de dongle)
 - [ ] Cross-builds aarch64/armv7/riscv64; Forgejo-CI (`nix flake check`, tests)
@@ -71,3 +74,7 @@ Werk fase voor fase. Vink af en noteer in het logboek onderaan.
 - 2026-12-26: `flex-dsp` + `flex-opname` en de dienst `p2000-sdr` (fase 1, begin fase 2). Eerste opname: 2-FSK op
   ±4,8 kHz, marker `0xA6C6AAAA` elke 3000 symbolen, A-woord `0x870C`, polariteit omgekeerd, ±27 dB SNR, ±39 % van
   de frames uitgezonden. ML-demodulator uitgewerkt (ML-DEMODULATOR.md).
+- 2026-12-26 (later): eigen framelaag (`flex::frame`) en symboolklok (`flex_dsp::framesync`); `flex-decoder --invoer
+  cs16|cu8`. Op de eerste opnames alle woorden BCH-goed en 175 van 176 multimon-meldingen gelijk, plus meldingen
+  die multimon-ng mist. Live naast multimon-ng op beide SDR-hosts (`meldingen-eigen/`) en via Zenoh naar p2000-web,
+  dat ze samenvoegt met de T-Echo (eerste uur: 125 van 135 T-Echo-meldingen ook via SDR, 117 extra meldingen).

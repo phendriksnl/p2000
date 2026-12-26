@@ -46,13 +46,20 @@ pub fn parse_regel(regel: &str) -> Result<Bericht, Fout> {
     if velden.len() < 6 {
         return Err(Fout::TeWeinigVelden(velden.len() + 1));
     }
-    let [tijd, modus, cf, caps, soort, tekst] = [velden[0], velden[1], velden[2], velden[3], velden[4], velden[5]];
+    let [tijd, modus, cf, caps, soort, tekst] = [
+        velden[0], velden[1], velden[2], velden[3], velden[4], velden[5],
+    ];
 
-    let (snelheid, fragment, fase) = parse_modus(modus).ok_or_else(|| Fout::Snelheid(modus.to_owned()))?;
+    let (snelheid, fragment, fase) =
+        parse_modus(modus).ok_or_else(|| Fout::Snelheid(modus.to_owned()))?;
     let (cyclus, frame) = parse_cyclus_frame(cf).ok_or_else(|| Fout::CyclusFrame(cf.to_owned()))?;
     let capcodes = caps
         .split_whitespace()
-        .map(|c| c.parse::<u32>().map(Capcode).map_err(|_| Fout::Capcode(c.to_owned())))
+        .map(|c| {
+            c.parse::<u32>()
+                .map(Capcode)
+                .map_err(|_| Fout::Capcode(c.to_owned()))
+        })
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(Bericht {
@@ -81,7 +88,11 @@ fn parse_modus(s: &str) -> Option<(Snelheid, Fragment, Fase)> {
         "D" => Fase::D,
         _ => return None,
     };
-    Some((Snelheid::uit_bps_niveaus(bps, niveaus)?, Fragment::uit_letter(frag), fase))
+    Some((
+        Snelheid::uit_bps_niveaus(bps, niveaus)?,
+        Fragment::uit_letter(frag),
+        fase,
+    ))
 }
 
 /// `07.127` -> (7, 127)
@@ -115,13 +126,17 @@ mod tests {
     #[test]
     fn leest_meerdere_capcodes() {
         let b = parse_regel(DRIE).unwrap();
-        assert_eq!(b.capcodes, vec![Capcode(2029592), Capcode(120112), Capcode(120399)]);
+        assert_eq!(
+            b.capcodes,
+            vec![Capcode(2029592), Capcode(120112), Capcode(120399)]
+        );
         assert_eq!(b.capcodes[1].to_string(), "0120112");
     }
 
     #[test]
     fn tekst_met_pipe_blijft_heel() {
-        let b = parse_regel("FLEX|2025-12-14 18:00:00|1600/2/K/A|01.002|001234567|ALN|a|b").unwrap();
+        let b =
+            parse_regel("FLEX|2025-12-14 18:00:00|1600/2/K/A|01.002|001234567|ALN|a|b").unwrap();
         assert_eq!(b.tekst, "a|b");
     }
 
@@ -135,7 +150,10 @@ mod tests {
     #[test]
     fn andere_regels_worden_herkend() {
         assert_eq!(parse_regel("multimon-ng 1.3.1"), Err(Fout::GeenFlex));
-        assert!(matches!(parse_regel("FLEX|x|y"), Err(Fout::TeWeinigVelden(_))));
+        assert!(matches!(
+            parse_regel("FLEX|x|y"),
+            Err(Fout::TeWeinigVelden(_))
+        ));
         assert!(matches!(
             parse_regel("FLEX|t|1600/2/K/A|99.000|1|ALN|x"),
             Err(Fout::CyclusFrame(_))

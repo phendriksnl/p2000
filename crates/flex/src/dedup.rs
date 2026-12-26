@@ -27,7 +27,10 @@ pub struct Ontdubbelaar {
 
 impl Ontdubbelaar {
     pub fn new(venster: Duration) -> Self {
-        Self { venster, gezien: VecDeque::new() }
+        Self {
+            venster,
+            gezien: VecDeque::new(),
+        }
     }
 
     /// `true` als het bericht nieuw is (en dus door moet).
@@ -55,8 +58,14 @@ mod tests {
 
     #[test]
     fn zelfde_melding_van_twee_ontvangers_is_dubbel() {
-        let a = parse_regel("FLEX|2025-12-14 17:32:01|1600/2/K/A|08.010|000120399 002029592|ALN|A2 Teststad").unwrap();
-        let b = parse_regel("FLEX|2025-12-14 17:32:02|1600/2/K/A|08.010|002029592 000120399|ALN|A2 Teststad ").unwrap();
+        let a = parse_regel(
+            "FLEX|2025-12-14 17:32:01|1600/2/K/A|08.010|000120399 002029592|ALN|A2 Teststad",
+        )
+        .unwrap();
+        let b = parse_regel(
+            "FLEX|2025-12-14 17:32:02|1600/2/K/A|08.010|002029592 000120399|ALN|A2 Teststad ",
+        )
+        .unwrap();
         assert_eq!(sleutel(&a), "A2 Teststad|120399,2029592");
         let mut o = Ontdubbelaar::new(Duration::from_secs(30));
         let t = Instant::now();

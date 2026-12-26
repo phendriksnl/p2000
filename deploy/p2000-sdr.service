@@ -12,6 +12,9 @@ EnvironmentFile=-/etc/default/p2000-sdr
 ExecStart=/usr/local/lib/p2000-sdr/keten.sh
 Restart=always
 RestartSec=10
+# SIGTERM alleen naar keten.sh: die stopt rtl_sdr en laat de rest leeglopen (IQ-bestand netjes dicht)
+KillMode=mixed
+TimeoutStopSec=20
 Nice=5
 MemoryMax=256M
 ProtectSystem=strict

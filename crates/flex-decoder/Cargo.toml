@@ -1,11 +1,20 @@
 [package]
 name = "flex-decoder"
-description = "Eén binary: FLEX-berichten -> JSON voor p2000/<node>/msg (nu nog via multimon-ng op stdin)"
+description = "Eén binary: FLEX-berichten -> JSON voor p2000/<node>/msg, uit IQ (eigen decoder) of uit multimon-ng-regels"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
 [dependencies]
 flex = { path = "../flex" }
+flex-dsp = { path = "../flex-dsp" }
 serde_json.workspace = true
-# Later (BOUWPLAN): zenoh (feature "zenoh"), lapin (feature "amqp"), rtlsdr/soapysdr (feature "sdr").
+# discipline/prio in de payload (zoals p2000coremp135); licht: alleen serde
+p2000-model.workspace = true
+# Publiceren op p2000/<node>/msg (feature "zenoh", standaard aan). flex en flex-dsp blijven zonder afhankelijkheden.
+zenoh = { version = "1.10", default-features = false, features = ["transport_tcp", "transport_udp", "transport_multilink"], optional = true }
+
+[features]
+default = ["zenoh"]
+zenoh = ["dep:zenoh"]
+# Later (BOUWPLAN): lapin (feature "amqp"), rtlsdr/soapysdr (feature "sdr").

@@ -17,3 +17,8 @@ SDR_PPM=0
 # IQ-opnames: ja/nee, en hoeveel GB er maximaal blijft staan (oudste eerst weg; ±8,8 GB per dag)
 SDR_IQ=ja
 SDR_MAX_GB=50
+# Eigen decoder (flex-decoder --invoer cu8) live naast multimon-ng: ja/nee -> meldingen-eigen/<dag>.jsonl
+SDR_EIGEN=ja
+# Meldingen van de eigen decoder ook naar Zenoh p2000/<node>/msg (p2000-web voegt ze samen met andere ontvangers),
+# bv. tcp/<router>:7447. Leeg = uit.
+SDR_ZENOH=

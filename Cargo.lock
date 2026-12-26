@@ -2009,12 +2009,18 @@ name = "flex-decoder"
 version = "0.1.0"
 dependencies = [
  "flex",
+ "flex-dsp",
+ "p2000-model",
  "serde_json",
+ "zenoh",
 ]
 
 [[package]]
 name = "flex-dsp"
 version = "0.1.0"
+dependencies = [
+ "flex",
+]
 
 [[package]]
 name = "float-cmp"

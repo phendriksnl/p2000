@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Ontvangstketen met een RTL-SDR (alleen ontvangen), als dienst p2000-sdr (deploy/p2000-sdr.service):
 #
-#   rtl_sdr ─cu8─► flex-opname ─┬─ basisband-IQ per uur ──► $SDR_MAP/iq/       (materiaal voor DSP en ML-demodulator)
-#                               └─ FM-audio 22050 Hz ─► multimon-ng -a FLEX ─► flex-decoder ─► $SDR_MAP/meldingen/<dag>.jsonl
+#   rtl_sdr ─cu8─┬─► flex-decoder --invoer cu8 (eigen decoder) ─────────────────────► $SDR_MAP/meldingen-eigen/<dag>.jsonl
+#                │                                    └─ (SDR_ZENOH) ─► Zenoh p2000/<node>/msg + status ─► p2000-web
+#                └─► flex-opname ─┬─ basisband-IQ per uur ──► $SDR_MAP/iq/        (materiaal voor DSP en ML-demodulator)
+#                                 └─ FM-audio 22050 Hz ─► multimon-ng -a FLEX ─► flex-decoder ─► $SDR_MAP/meldingen/<dag>.jsonl
 #
 # Afstemmen gebeurt SDR_VERSCHUIVING Hz onder de P2000-frequentie, zodat de DC-piek van de dongle buiten het signaal valt.
 # Instellingen: /etc/default/p2000-sdr (voorbeeld: deploy/p2000-sdr.default). Opnames bevatten echte meldingen: niet delen.
+# Stoppen (SIGTERM, KillMode=mixed): alleen rtl_sdr stopt; de rest loopt leeg, zodat het IQ-bestand netjes dicht gaat.
 set -euo pipefail
 
 : "${SDR_MAP:=/srv/p2000-sdr}"
@@ -18,9 +21,11 @@ set -euo pipefail
 : "${SDR_PPM:=0}"
 : "${SDR_MAX_GB:=50}"
 : "${SDR_IQ:=ja}"
+: "${SDR_EIGEN:=ja}"
+: "${SDR_ZENOH:=}"
 
 afstem=$((SDR_FREQ - SDR_VERSCHUIVING))
-mkdir -p "$SDR_MAP/iq" "$SDR_MAP/meldingen"
+mkdir -p "$SDR_MAP/iq" "$SDR_MAP/meldingen" "$SDR_MAP/meldingen-eigen"
 iq_opties=()
 [ "$SDR_IQ" = ja ] && iq_opties=(--map "$SDR_MAP/iq" --max-gb "$SDR_MAX_GB")
 
@@ -42,13 +47,33 @@ if ! dongle_aanwezig; then
   sleep 2
 fi
 
-echo "p2000-sdr: node $SDR_NODE, afstemmen op $afstem Hz (signaal +$SDR_VERSCHUIVING), $SDR_FS S/s, gain $SDR_GAIN, ppm $SDR_PPM, IQ $SDR_IQ" >&2
+# JSON-regels per dag (UTC) in $SDR_MAP/<map>/
+schrijf() {
+  local map="$SDR_MAP/$1" regel
+  while IFS= read -r regel; do
+    printf '%s\n' "$regel" >> "$map/$(date -u +%F).jsonl"
+  done
+}
+eigen() {
+  if [ "$SDR_EIGEN" = ja ]; then
+    local z=()
+    [ -n "$SDR_ZENOH" ] && z=(--zenoh "$SDR_ZENOH")
+    flex-decoder --invoer cu8 --fs "$SDR_FS" --verschuiving "$SDR_VERSCHUIVING" --node "$SDR_NODE" "${z[@]}" | schrijf meldingen-eigen
+  else
+    cat > /dev/null
+  fi
+}
+
+echo "p2000-sdr: node $SDR_NODE, afstemmen op $afstem Hz (signaal +$SDR_VERSCHUIVING), $SDR_FS S/s, gain $SDR_GAIN, ppm $SDR_PPM, IQ $SDR_IQ, eigen decoder $SDR_EIGEN, zenoh ${SDR_ZENOH:-uit}" >&2
 
 rtl_sdr -d "$SDR_DEVICE" -f "$afstem" -s "$SDR_FS" -g "$SDR_GAIN" -p "$SDR_PPM" - \
+  | tee >(eigen) \
   | flex-opname --fs "$SDR_FS" --verschuiving "$SDR_VERSCHUIVING" "${iq_opties[@]}" --audio - \
       --meta "freq_hz=$SDR_FREQ" --meta "gain=$SDR_GAIN" --meta "ppm=$SDR_PPM" --meta "node=$SDR_NODE" \
   | multimon-ng -q -a FLEX -t raw - \
   | flex-decoder --node "$SDR_NODE" \
-  | while IFS= read -r regel; do
-      printf '%s\n' "$regel" >> "$SDR_MAP/meldingen/$(date -u +%F).jsonl"
-    done
+  | schrijf meldingen &
+keten=$!
+trap 'pkill -TERM -P $$ -x rtl_sdr || true' TERM INT
+wait "$keten" || true
+wait || true

@@ -5,11 +5,14 @@
 //! - **FM-audio** op [`AUDIO_FS`] = 22 050 Hz, s16, geschaald als `rtl_fm -M fm`: de invoer voor
 //!   `multimon-ng -a FLEX -t raw`, de referentiedecoder.
 //!
-//! Zonder afhankelijkheden. Alleen ontvangen: niets in deze crate maakt een zender aan; de tests
+//! [`framesync`] haalt daar per FLEX-frame de zachte symbolen uit (symboolklok uit de sync).
+//!
+//! Zonder externe afhankelijkheden (alleen `flex`, ook zonder afhankelijkheden). Alleen ontvangen: niets in deze crate maakt een zender aan; de tests
 //! synthetiseren FSK alleen in het geheugen.
 
 pub mod fir;
 pub mod fm;
+pub mod framesync;
 pub mod keten;
 pub mod mixer;
 pub mod resample;

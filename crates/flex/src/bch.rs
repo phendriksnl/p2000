@@ -61,10 +61,62 @@ pub fn corrigeer(woord: u32) -> Correctie {
     for bit in 0..N {
         if syndroom(1 << bit) == s {
             let goed = woord ^ (1 << bit);
-            return Correctie::Gecorrigeerd { data: goed >> 10, bit };
+            return Correctie::Gecorrigeerd {
+                data: goed >> 10,
+                bit,
+            };
         }
     }
     Correctie::Onherstelbaar
+}
+
+/// Foutpatroon per syndroom voor 0, 1 of 2 bitfouten (BCH(31,21) heeft d = 5, dus die zijn uniek).
+fn foutpatronen() -> &'static [u32; 1024] {
+    static TABEL: std::sync::OnceLock<[u32; 1024]> = std::sync::OnceLock::new();
+    TABEL.get_or_init(|| {
+        let mut t = [u32::MAX; 1024];
+        t[0] = 0;
+        for i in 0..N {
+            t[syndroom(1 << i) as usize] = 1 << i;
+            for j in i + 1..N {
+                let e = (1u32 << i) | (1 << j);
+                t[syndroom(e) as usize] = e;
+            }
+        }
+        t
+    })
+}
+
+/// Corrigeer maximaal twee bitfouten: `(data, aantal_fouten)`, of `None` als het niet lukt.
+pub fn corrigeer2(woord: u32) -> Option<(u32, u32)> {
+    let woord = woord & WOORD_MASKER;
+    let e = foutpatronen()[syndroom(woord) as usize];
+    (e != u32::MAX).then(|| ((woord ^ e) >> 10, e.count_ones()))
+}
+
+/// Codewoord zoals het van de lucht komt (bit 0 = eerst ontvangen: FLEX zendt LSB-eerst) → het 31-bits
+/// woord in de volgorde van deze module. Bit 31 (de pariteit) valt weg.
+/// Bevestigd met eigen opnames (26-12-2026): 100 % geldige codewoorden in sterke frames.
+pub fn uit_lucht(ruw: u32) -> u32 {
+    (ruw & 0x7FFF_FFFF).reverse_bits() >> 1
+}
+
+/// Omgekeerde van [`uit_lucht`], met de even pariteit in bit 31.
+pub fn naar_lucht(woord: u32) -> u32 {
+    let w = (woord & WOORD_MASKER) << 1;
+    let ruw = w.reverse_bits();
+    ruw | ((ruw.count_ones() & 1) << 31)
+}
+
+/// Corrigeer een codewoord van de lucht (tot twee fouten). Geeft de 21 databits in luchtvolgorde
+/// (bit 0 = eerst ontvangen, zoals de FLEX-velden ze definiëren) en het aantal gecorrigeerde bits.
+pub fn corrigeer_lucht(ruw: u32) -> Option<(u32, u32)> {
+    corrigeer2(uit_lucht(ruw)).map(|(data, n)| (data.reverse_bits() >> 11, n))
+}
+
+/// Codeer 21 databits (luchtvolgorde) tot een codewoord zoals het over de lucht gaat.
+pub fn codeer_lucht(data: u32) -> u32 {
+    naar_lucht(codeer((data & DATA_MASKER).reverse_bits() >> 11))
 }
 
 /// Even pariteit over alle 32 bits klopt.
@@ -101,6 +153,30 @@ mod tests {
     #[test]
     fn foutloos_woord_blijft_goed() {
         assert_eq!(corrigeer(codeer(42)), Correctie::Goed(42));
+    }
+
+    #[test]
+    fn twee_bitfouten_worden_gecorrigeerd() {
+        let data = 0x0F_0F0F;
+        let w = codeer(data);
+        for i in 0..N {
+            for j in i + 1..N {
+                assert_eq!(corrigeer2(w ^ (1 << i) ^ (1 << j)), Some((data, 2)));
+            }
+        }
+        assert_eq!(corrigeer2(w), Some((data, 0)));
+    }
+
+    #[test]
+    fn lucht_volgorde_heen_en_terug() {
+        for data in [0u32, 1, 0x1F_FFFF, 0x12_3456, 0x0A_5A5A] {
+            let ruw = codeer_lucht(data);
+            assert!(pariteit_klopt(ruw));
+            assert_eq!(corrigeer_lucht(ruw), Some((data, 0)));
+            assert_eq!(corrigeer_lucht(ruw ^ (1 << 3) ^ (1 << 17)), Some((data, 2)));
+            // databits staan in de laagste 21 bits, eerst ontvangen = bit 0
+            assert_eq!(ruw & 0x1F_FFFF, data);
+        }
     }
 
     #[test]

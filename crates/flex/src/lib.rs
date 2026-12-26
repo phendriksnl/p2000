@@ -1,9 +1,9 @@
 //! Kern van de FLEX/P2000-decoder.
 //!
 //! Lagen (zie docs/ONTWERP.md):
-//! 1. DSP (IQ -> FM -> symbolen -> bits): nog niet in deze crate, komt in `flex-dsp`.
-//! 2. FLEX-protocol (bits -> sync -> frame -> codewoorden -> BCH -> adressen/berichten):
-//!    [`bch`] werkt, [`decoder`] is nog een stub.
+//! 1. DSP (IQ -> FM -> symbolen): in `flex-dsp` (ook de symboolklok uit de sync).
+//! 2. FLEX-protocol (symbolen na de sync -> FIW -> codewoorden -> BCH -> adressen/berichten):
+//!    [`frame`] (1600/2) en [`bch`] (tot 2 bitfouten). [`decoder`] bevat de sync-constanten.
 //! 3. Bericht ([`Bericht`]): wat er uiteindelijk als JSON op Zenoh/AMQP gaat.
 //!
 //! [`multimon`] leest de regeluitvoer van `multimon-ng -a FLEX`. Die dient als
@@ -15,6 +15,7 @@
 pub mod bch;
 pub mod decoder;
 pub mod dedup;
+pub mod frame;
 pub mod multimon;
 mod types;
 
