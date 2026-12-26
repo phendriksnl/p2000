@@ -945,6 +945,14 @@ mod tests {
         let r = meldingen(&db, &Filter { capcode: Some(505050), ..Default::default() }).await?;
         let teksten: Vec<_> = r.iter().map(|m| m.tekst.as_str()).collect();
         assert_eq!(teksten, ["B1 Erg?n# rit: 220234", "B1 Ergens rit: 220233"], "{teksten:?}");
+        // Overgang geo 3 -> 4: met plek direct naar 4, zonder plek blijft 3 (opnieuw zoeken)
+        db.query("UPDATE melding SET geo_v = 3").await?.check()?;
+        let met: Vec<Value> = db.query("SELECT id FROM melding WHERE locatie != NONE").await?.take(0)?;
+        assert!(!met.is_empty());
+        assert_eq!(crate::geo::overgang_v4(&db).await?, met.len());
+        let drie: Vec<Value> = db.query("SELECT id FROM melding WHERE geo_v = 3 AND locatie != NONE").await?.take(0)?;
+        assert!(drie.is_empty());
+        assert_eq!(crate::geo::overgang_v4(&db).await?, 0);
         Ok(())
     }
 }

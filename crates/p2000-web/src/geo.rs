@@ -326,11 +326,36 @@ async fn bundelen(db: &Db, id: &str, tijd: &str, l: &Locatie) -> Result<()> {
     Ok(())
 }
 
+/// Overgang 3 -> 4 raakt alleen meldingen zonder plek: die met een plek gaan direct naar 4. In porties: één UPDATE
+/// over de hele tabel liet SurrealDB in een container van 2 GB door de OOM-killer stoppen (lokaal, zonder limiet:
+/// "Memtable arena is full"); porties van 1000 lukken wel.
+pub(crate) async fn overgang_v4(db: &Db) -> Result<usize> {
+    let mut totaal = 0;
+    loop {
+        let n: Option<i64> = db
+            .query(
+                "LET $ids = (SELECT VALUE id FROM melding WHERE geo_v = 3 AND locatie != NONE LIMIT 1000);
+                 UPDATE $ids SET geo_v = 4 RETURN NONE;
+                 RETURN array::len($ids);",
+            )
+            .await?
+            .check()?
+            .take(2)?;
+        match n.unwrap_or(0) {
+            0 => return Ok(totaal),
+            n => totaal += n as usize,
+        }
+        // Even ademen: SurrealKV schrijft zijn geheugentabel weg
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Achtergrondtaak: blijft lokaliseren; meldt de voortgang van de inhaalslag.
 pub async fn lokaliseren(db: Db, uit: tokio::sync::mpsc::Sender<String>) {
-    // Overgang 3 -> 4 raakt alleen meldingen zonder plek: de rest hoeft niet opnieuw
-    if let Err(e) = db.query("UPDATE melding SET geo_v = 4 WHERE geo_v = 3 AND locatie != NONE RETURN NONE").await.and_then(|r| r.check()) {
-        warn!("geo: overgang naar versie 4: {e:#}");
+    match overgang_v4(&db).await {
+        Ok(0) => {}
+        Ok(n) => info!("geo: {n} meldingen met een plek naar versie 4 gezet"),
+        Err(e) => warn!("geo: overgang naar versie 4: {e:#}"),
     }
     let mut totaal = 0usize;
     loop {
