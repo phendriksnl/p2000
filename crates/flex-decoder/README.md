@@ -7,6 +7,9 @@ afhankelijkheden, later `no_std`) en deze binary.
 
 **Status: opzet, de eigen decoder is nog niet gebouwd.** De eerste stap werkt al: `flex-decoder` leest
 de uitvoer van `multimon-ng -a FLEX` en maakt er de JSON-payload van die de P2000-pijplijn verwacht.
+De DSP-voorkant staat in [`flex-dsp`](../flex-dsp) (IQ → basisband + audio), met `flex-opname` voor doorlopende
+opnames ([OPNAMES.md](../../docs/flex-decoder/OPNAMES.md)). Een ML-demodulator is uitgewerkt in
+[ML-DEMODULATOR.md](../../docs/flex-decoder/ML-DEMODULATOR.md).
 Ontwerp: [docs/flex-decoder/ONTWERP.md](../../docs/flex-decoder/ONTWERP.md), plan per fase:
 [docs/flex-decoder/BOUWPLAN.md](../../docs/flex-decoder/BOUWPLAN.md).
 
@@ -73,18 +76,19 @@ rtl_fm -f 169.65M -M fm -s 22050 -g 40 -p 0 - \
 
 ## Opnames maken
 
+Doorlopend, als dienst: zie [OPNAMES.md](../../docs/flex-decoder/OPNAMES.md) (`scripts/deploy-sdr.sh`). Handmatig,
+60 s, met IQ en referentie-uitvoer van hetzelfde signaal:
+
 ```bash
-cd crates/flex-decoder && mkdir -p testdata/opnames
-# IQ: 60 s ruwe u8-IQ op 1,024 MS/s, iets naast de frequentie (DC-piek vermijden)
-rtl_sdr -f 169.625M -s 1024000 -n $((1024000*60)) testdata/opnames/p2000-60s.cu8
-# Audio (FM-gedemoduleerd), 22050 Hz s16le: input voor multimon-ng
-rtl_fm -f 169.65M -M fm -s 22050 -g 40 - | head -c $((22050*2*60)) > testdata/opnames/p2000-60s.raw
-# Referentie-uitvoer bij die audio
-multimon-ng -a FLEX -t raw testdata/opnames/p2000-60s.raw > testdata/opnames/p2000-60s.multimon.txt
+cargo build --release -p flex-dsp -p flex-decoder
+mkdir -p opnames
+rtl_sdr -f 169.625M -s 1024000 -g 40 -n $((1024000*60)) - \
+  | target/release/flex-opname --fs 1024000 --verschuiving 25000 --map opnames/iq --audio - \
+  | multimon-ng -q -a FLEX -t raw - | tee opnames/p2000-60s.multimon.txt
 ```
 
-De eigen DSP (fase 2) moet op `*.cu8` hetzelfde opleveren als multimon-ng op dezelfde opname
-(plan: een `cargo test --ignored`-test die alleen lokaal draait).
+De eigen DSP (fase 2-3) moet op die IQ hetzelfde opleveren als multimon-ng op de audio ervan
+(plan: een `cargo test --ignored`-test die alleen lokaal draait). `opnames/` staat in `.gitignore`.
 
 ## Cross-compileren
 

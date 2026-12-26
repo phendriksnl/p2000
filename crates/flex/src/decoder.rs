@@ -10,8 +10,12 @@
 
 use crate::Bericht;
 
+/// Vast markeerwoord in de sync, tussen het A-woord (16 bits) en zijn complement (16 bits).
+/// Bevestigd met een eigen opname (26-12-2026): elke 3000 symbolen, na de slicer `freq < 0 → 1`.
+pub const SYNC_MARKER: u32 = 0xA6C6_AAAA;
+
 /// A-woordcodes per modus, overgenomen uit de publieke multimon-ng-broncode.
-/// **Te verifiëren** met eigen opnames voordat er iets op gebouwd wordt.
+/// `0x870C` (1600/2) is bevestigd met een eigen opname (26-12-2026); de andere zijn nog **te verifiëren**.
 pub const SYNC_CODES: [(u16, u32, u32); 5] = [
     (0x870C, 1600, 2),
     (0xB068, 1600, 4),

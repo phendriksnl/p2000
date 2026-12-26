@@ -30,7 +30,9 @@ Overzicht: `README.md`; details in `docs/`.
    `testdata/opnames/`) blijven lokaal. P2000 gaat over mensen in nood: publiceer niets breder dan de bestaande pijplijn.
 4. **Alleen ontvangen.** Geen code of commando's die een SDR/radio laten zenden; geen destructieve acties op
    apparaten (flashen, `rtl_eeprom -w`): alleen het commando tonen.
-5. `crates/flex` blijft zonder afhankelijkheden (later `no_std`); extra's alleen in `flex-decoder`, achter een feature.
+5. `crates/flex` en `crates/flex-dsp` blijven zonder afhankelijkheden (later `no_std`); extra's alleen in `flex-decoder`,
+   achter een feature. Opnames (`*.cs16`, `*.cu8`) en ML-datasets bevatten echte meldingen: nooit in git of op een
+   blijvende externe plek (zie `docs/flex-decoder/ML-DEMODULATOR.md` §6).
    Aannames over FLEX blijven "te verifiëren" tot een opname ze bevestigt.
 6. `p2000-model` compileert ook naar WASM en wordt door andere repo's gebruikt (o.a. ledblok): houd de API stabiel
    en geen native-only afhankelijkheden toevoegen.
@@ -47,9 +49,10 @@ Overzicht: `README.md`; details in `docs/`.
 | `crates/p2000-web` | actix-server: `db.rs` (SurrealDB), verrijking (`capcodes`, `geo`, `helis`), `push.rs` (RFC 8291), `fcm.rs`, `deel.rs`, `feed.rs`, `webhook.rs` |
 | `crates/p2000-ui` | egui-frontend: `src/` (app, kaartlagen, tabel, builder, replay), `web/` (PWA-bestanden, `sw.js`, `android.html`), `android/` (Gradle + Kotlin, FCM) |
 | `crates/flex`, `crates/flex-decoder` | eigen FLEX-decoder: protocol/BCH/multimon-parser/ontdubbelen + binary; zie `crates/flex-decoder/README.md` |
-| `docs/` | `DECODER.md` (topics, MQTT, HA, UPS), `P2000-WEB.md` (webapp, API, valkuilen SurrealDB 3), `flex-decoder/` (ONTWERP, BOUWPLAN), `ANTENNE-GROUNDPLANE.md` |
-| `scripts/` | `build.sh`, `build-web.sh`, `build-android.sh`, `deploy.sh`, `deploy-p2000.sh`, Python-scripts voor capcodes/posten/grenzen/regio's |
-| `deploy/` | systemd-units, udev-regel, `zenohd.json5`, NUT, firewall, voorbeeldinstellingen |
+| `crates/flex-dsp` | DSP zonder afhankelijkheden (RTL-SDR-IQ → basisband 25,6 kS/s + FM-audio) en bin `flex-opname` (doorlopende opnames, dienst `p2000-sdr`) |
+| `docs/` | `DECODER.md` (topics, MQTT, HA, UPS), `P2000-WEB.md` (webapp, API, valkuilen SurrealDB 3), `flex-decoder/` (ONTWERP, BOUWPLAN, OPNAMES, ML-DEMODULATOR), `ANTENNE-GROUNDPLANE.md` |
+| `scripts/` | `build.sh`, `build-web.sh`, `build-android.sh`, `deploy.sh`, `deploy-p2000.sh`, `deploy-sdr.sh`, Python-scripts voor capcodes/posten/grenzen/regio's |
+| `deploy/` | systemd-units, udev-regel, `zenohd.json5`, NUT, firewall, voorbeeldinstellingen, `p2000-sdr*` (RTL-SDR-opnameketen) |
 | `nix/android-sdk.nix` | Android-SDK voor `scripts/build-android.sh` |
 | `dist/` | build-uitvoer (`web/`, `android/`), staat in `.gitignore` |
 
@@ -61,7 +64,7 @@ Overzicht: `README.md`; details in `docs/`.
 scripts/build.sh                                  # service, armv7-musl via cargo-zigbuild
 cargo test                                        # parser-tests + LCD-preview naar target/preview.png
 cargo test -p p2000-model -p p2000-web            # model + webapp (incl. RFC 8291)
-cargo test -p flex -p flex-decoder                # FLEX-decoder
+cargo test -p flex -p flex-decoder -p flex-dsp    # FLEX-decoder + DSP
 nix shell nixpkgs#wasm-bindgen-cli_0_2_129 -c scripts/build-web.sh --alleen-ui   # frontend -> dist/web
 cargo zigbuild --release -p p2000-web --target x86_64-unknown-linux-musl         # webserver
 ```
@@ -70,7 +73,8 @@ cargo zigbuild --release -p p2000-web --target x86_64-unknown-linux-musl        
 - Android: zie de kop van `scripts/build-android.sh` (cargo-ndk, Gradle, JDK 17, SDK uit `nix/android-sdk.nix`,
   eigen `google-services.json`). APK komt in `dist/android/`.
 - Uitrollen: `HOST=root@<coremp135> scripts/deploy.sh` (service + webapp op de CoreMP135) en
-  `scripts/deploy-p2000.sh root@<webserver>` (webapp + frontend + APK). Alleen op verzoek.
+  `scripts/deploy-p2000.sh root@<webserver>` (webapp + frontend + APK), `scripts/deploy-sdr.sh` (RTL-SDR-opnameketen
+  `p2000-sdr`, zie `docs/flex-decoder/OPNAMES.md`). Alleen op verzoek.
   Zonder argument/`HOST` lezen de scripts doelen, wachtwoordbestanden en de vriendennetwerk-interface uit het lokale,
   niet-getrackte `${XDG_CONFIG_HOME:-~/.config}/p2000/deploy.env` (voorbeeld: `deploy/deploy.env.example`). Echte
   waarden horen nooit in de repo; `deploy/zenohd.json5` en `deploy/friends-firewall.sh` bevatten `@VRIENDEN_IF@`.
@@ -79,7 +83,7 @@ cargo zigbuild --release -p p2000-web --target x86_64-unknown-linux-musl        
 
 ```sh
 cargo test
-cargo test -p p2000-model -p p2000-web -p flex -p flex-decoder
+cargo test -p p2000-model -p p2000-web -p flex -p flex-decoder -p flex-dsp
 cargo clippy --workspace --all-targets
 ```
 

@@ -1,0 +1,19 @@
+# Instellingen voor p2000-sdr (/etc/default/p2000-sdr), gelezen door /usr/local/lib/p2000-sdr/keten.sh.
+# Alleen ontvangen. De opnames en meldingen bevatten echte P2000-berichten: niet delen, niet in git.
+
+# Naam van deze ontvanger in de payload (p2000/<node>/msg) en in de metadata; niet "core".
+SDR_NODE=sdr-test
+# Map met iq/ (uurbestanden basisband-IQ) en meldingen/ (JSON-regels per dag van multimon-ng + flex-decoder)
+SDR_MAP=/srv/p2000-sdr
+# Dongle: index of serienummer (rtl_test)
+SDR_DEVICE=0
+SDR_FREQ=169650000
+# Afstemmen 25 kHz onder het signaal (DC-piek van de RTL-SDR buiten het kanaal)
+SDR_VERSCHUIVING=25000
+SDR_FS=1024000
+# Vaste versterking (dB); kijk in de journal naar "oversturing": boven ~0,1 % lager zetten
+SDR_GAIN=40
+SDR_PPM=0
+# IQ-opnames: ja/nee, en hoeveel GB er maximaal blijft staan (oudste eerst weg; ±8,8 GB per dag)
+SDR_IQ=ja
+SDR_MAX_GB=50

@@ -16,3 +16,9 @@ crates/flex-decoder/testdata/*.cu8
 crates/flex-decoder/testdata/*.wav
 crates/flex-decoder/testdata/*.raw
 crates/flex-decoder/testdata/opnames/
+
+# Opnames (flex-opname, rtl_sdr) en ML-datasets: groot en met echte meldingen, nooit committen
+*.cs16
+*.cu8
+opnames/
+ml/data/

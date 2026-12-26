@@ -22,7 +22,8 @@ Alles zit in één binary `flex-decoder`; onderdelen zijn crates zodat ze los te
 |---|---|---|
 | `flex` | types (`Bericht`, `Capcode`, …), BCH(31,21), multimon-ng-parser, ontdubbelen, framelaag | types/BCH/parser/dedup werken, framelaag stub |
 | `flex-decoder` | binary: bron kiezen, uitvoer naar stdout/Zenoh/AMQP | stdin → JSON werkt |
-| `flex-dsp` | IQ → bits | nog niet aangemaakt |
+| `flex-dsp` | IQ → basisband-IQ (25,6 kS/s) + FM-audio; bin `flex-opname` (opnames, zie [OPNAMES.md](OPNAMES.md)) | mixen/decimeren/discriminator werken; klokherstel en slicer nog niet |
+| `flex-ml` | ML-demodulator: CNN-inferentie zonder afhankelijkheden, zie [ML-DEMODULATOR.md](ML-DEMODULATOR.md) | ontwerp |
 
 ## 2. Signaal en protocol (P2000)
 
@@ -37,9 +38,12 @@ Alles zit in één binary `flex-decoder`; onderdelen zijn crates zodat ze los te
   gesprek werd gesuggereerd), `NUM`, `TON`. Andere codes bewaren als `Onbekend`.
 - Fragmentvlag `K` (compleet), `F` (fragment), `C` (vervolg); fase `A`-`D`.
 
-Te verifiëren met eigen opnames voordat erop gebouwd wordt: de A-woordcodes in
-`flex::decoder::SYNC_CODES` (overgenomen uit de publieke multimon-ng-bron), de bitvolgorde per
-codewoord en de omrekening kort adres → capcode (`adres - 0x8000`).
+Bevestigd met een eigen opname (26-12-2026, [ML-DEMODULATOR.md](ML-DEMODULATOR.md) §2): sync-marker
+`0xA6C6AAAA` tussen A-woord en zijn complement, één sync per 3000 symbolen (1,875 s), A-woord `0x870C` = 1600/2,
+en de **polariteit: hogere frequentie = bit 0**.
+
+Nog te verifiëren: de andere A-woordcodes in `flex::decoder::SYNC_CODES` (overgenomen uit de publieke
+multimon-ng-bron), de bitvolgorde per codewoord en de omrekening kort adres → capcode (`adres - 0x8000`).
 
 ## 3. DSP (zoals uitgewerkt in het DSP-gesprek)
 
@@ -47,12 +51,12 @@ Gekozen route: **quadrature-demodulatie**, niet Goertzel. Goertzel kan, maar bij
 is de frequentieresolutie krap.
 
 1. **IQ inlezen**: RTL-SDR levert u8-paren; omzetten naar `Complex32` met `(x - 127,5) / 127,5`.
-2. **Mixen en decimeren**: afstemmen iets naast 169,65 MHz (DC-piek vermijden), digitaal terugschuiven,
-   laagdoorlaat + decimeren naar bijv. 48 kS/s (≈ 30 samples per symbool).
+2. **Mixen en decimeren**: afstemmen iets naast 169,65 MHz (DC-piek vermijden; `flex-opname`: 25 kHz eronder),
+   digitaal terugschuiven, laagdoorlaat + decimeren naar **25,6 kS/s** (16 samples per symbool; gebouwd in `flex-dsp`).
 3. **FM-discriminator**: Δθ = arg(s[k] · conj(s[k-1])). Toestand (vorige sample) bewaren tussen buffers.
 4. **Laagdoorlaat** op het basisband-signaal.
-5. **Symbool- en klokherstel**: Mueller & Müller (of eenvoudiger: nuldoorgangen volgen); slicer
-   `> 0` → 1.
+5. **Symbool- en klokherstel**: Mueller & Müller (of eenvoudiger: nuldoorgangen volgen, of het raster uit de sync
+   halen); slicer `< 0` → 1 (gemeten: hogere frequentie = 0).
 6. Bits naar de framelaag.
 
 Crates: `num-complex`, eventueel `rustfft`; SDR via `rtlsdr`-bindings of een `rtl_tcp`-client
@@ -119,5 +123,7 @@ bestaande payloads; `source_time`, `bps` en `decoder` zijn extra en worden door 
   (p2000-web heeft al een capcode-tabel)? Voorkeur: stroomafwaarts, één plek.
 - Tijd: `received_at` is nu de systeemklok (UTC). FLEX zendt zelf tijdinformatie mee; is die bruikbaar?
 - Twee-bitcorrectie BCH: nodig voor goede gevoeligheid; hoe vaak komt het voor?
-- RTL-SDR direct (libusb) of `rtl_tcp`? Bij een eerdere opzet in een container liep USB-doorgifte vast; `rtl_tcp` werkte.
+- RTL-SDR direct (libusb) of `rtl_tcp`? Bij een eerdere opzet in een container liep USB-doorgifte vast; `rtl_tcp`
+  werkte. Voorlopig: `rtl_sdr` op de host zelf, in een pipe naar `flex-opname` (dienst `p2000-sdr`).
+- Waar komt ML? Alleen in de demodulatie (IQ → zachte bits); de framelaag blijft klassiek. Zie [ML-DEMODULATOR.md](ML-DEMODULATOR.md).
 - Bandfilter voor 169 MHz vóór de dongle (besproken): welk filter, en helpt het in de meterkast?

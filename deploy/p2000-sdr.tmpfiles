@@ -1,0 +1,6 @@
+# /etc/tmpfiles.d/p2000-sdr.conf: mappen van p2000-sdr. Meldingen (JSON-regels) na 90 dagen weg, zoals p2000-web;
+# IQ ruimt flex-opname zelf op (SDR_MAX_GB). bewaard/ is voor uitgezochte opnames en wordt niet opgeruimd.
+d /srv/p2000-sdr            0750 p2000sdr p2000sdr -
+d /srv/p2000-sdr/iq         0750 p2000sdr p2000sdr -
+d /srv/p2000-sdr/meldingen  0750 p2000sdr p2000sdr 90d
+d /srv/p2000-sdr/bewaard    0750 p2000sdr p2000sdr -

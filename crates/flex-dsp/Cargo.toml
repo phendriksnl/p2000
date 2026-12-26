@@ -1,0 +1,9 @@
+[package]
+name = "flex-dsp"
+description = "DSP voor de FLEX-ontvanger: RTL-SDR-IQ -> basisband-IQ en FM-audio; plus flex-opname (opnames voor de ML-demodulator)"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+# Bewust zonder afhankelijkheden (net als `flex`): statisch musl, cross-compileren zonder gedoe.
+[dependencies]

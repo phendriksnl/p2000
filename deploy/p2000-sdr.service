@@ -1,0 +1,25 @@
+[Unit]
+Description=P2000 via RTL-SDR (alleen ontvangen): IQ-opnames voor de ML-demodulator + multimon-ng als referentie
+After=network-online.target
+
+[Service]
+Type=simple
+User=p2000sdr
+Group=p2000sdr
+# udev-regel van librtlsdr: de dongle is van groep plugdev
+SupplementaryGroups=plugdev
+EnvironmentFile=-/etc/default/p2000-sdr
+ExecStart=/usr/local/lib/p2000-sdr/keten.sh
+Restart=always
+RestartSec=10
+Nice=5
+MemoryMax=256M
+ProtectSystem=strict
+ReadWritePaths=/srv/p2000-sdr
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
