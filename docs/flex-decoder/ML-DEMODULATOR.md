@@ -154,7 +154,10 @@ Uitgewerkt als fase 1, 3 en ML-1 t/m ML-4 in [BOUWPLAN.md](BOUWPLAN.md). In het 
 2. **Klassieke framelaag** (fase 3): sync, FIW, de-interleaving, BCH 2-bit, tekst, met een regressie tegen multimon-ng.
    Nodig als labelbron en als terugval.
 3. **Labeler** (`flex-label`): uurbestanden → dataset (IQ per frame, symboolraster, bits, masker, SNR-schatting).
-4. **Training** (`ml/`, PyTorch): augmentatie, model, export naar `model.bin`; evaluatierapport.
+4. **Training** (`scripts/ml/demod/`, PyTorch): eerste startpakket staat klaar — `augmentatie.py` (zuiver NumPy:
+   simulcast, fading, freq-offset, AWGN, u8-kwantisatie) en `train.py` (1D-CNN met residu-blokken en dilatie,
+   export naar `model.bin` + `model.json`, `--droog` voor controle zonder GPU/dataset). Evaluatierapport volgt na
+   labelen met `flex-label`.
 5. **Inferentie + Chase** in Rust; `flex-decoder --demod ml`; live A/B; daarna de tweede locatie en de CoreMP135.
 
 ## 8. Open vragen
