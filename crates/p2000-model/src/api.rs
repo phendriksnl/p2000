@@ -225,6 +225,8 @@ pub enum Actie {
 /// Bericht over de WebSocket `/api/live`. Gevoed door SurrealDB live queries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
+// API van p2000-model stabiel houden (ook gebruikt door p2000-ui en ledblok).
+#[allow(clippy::large_enum_variant)]
 pub enum LiveEvent {
     Hallo { versie: String },
     Melding { actie: Actie, melding: Melding },

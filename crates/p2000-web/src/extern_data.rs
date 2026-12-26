@@ -69,7 +69,7 @@ pub fn decode_polyline(s: &str) -> Vec<[f64; 2]> {
     let mut i = 0;
     let (mut lat, mut lon) = (0i64, 0i64);
     let mut uit = Vec::new();
-    let mut next_val = |idx: &mut usize| -> Option<i64> {
+    let next_val = |idx: &mut usize| -> Option<i64> {
         let (mut res, mut shift) = (0i64, 0u32);
         loop {
             let byte = (*b.get(*idx)? as i64).checked_sub(63)?;

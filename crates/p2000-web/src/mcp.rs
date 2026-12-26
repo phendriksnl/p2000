@@ -7,8 +7,6 @@
 //!   "Wat waren de ernstige incidenten in Amstelveen en omstreken van de afgelopen 3 weken?"
 //! → de AI kiest `zoek_meldingen` met `zoek: "amstelveen OR uithoorn OR ouderkerk"`, `prio: "high"`, `dagen: 21`.
 
-use std::time::Duration;
-
 use actix_web::{get, post, web, HttpResponse};
 use chrono::{Duration as ChronoDuration, Utc};
 use serde_json::{json, Value};

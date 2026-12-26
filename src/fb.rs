@@ -62,7 +62,7 @@ impl Framebuffer {
         let w = self.width as usize;
         for (y, row) in self.pixels.chunks_exact(w).enumerate() {
             let line = &mut self.out[y * self.stride..y * self.stride + w * 2];
-            for (dst, px) in line.chunks_exact_mut(2).zip(row) {
+            for (dst, px) in line.as_chunks_mut::<2>().0.iter_mut().zip(row) {
                 dst.copy_from_slice(&px.to_le_bytes());
             }
         }

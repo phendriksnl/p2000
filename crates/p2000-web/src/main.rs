@@ -135,7 +135,7 @@ const MELDINGEN_TIMEOUT: Duration = Duration::from_secs(60);
 const TABEL_RIJEN: u32 = 500;
 
 enum Binnen {
-    Melding(Message),
+    Melding(Box<Message>),
     Status(serde_json::Value),
 }
 
@@ -715,7 +715,7 @@ async fn zenoh_ingest(session: zenoh::Session, prefix: String, tx: mpsc::Sender<
                         // Oudste eerst, zodat samenvoegen dezelfde volgorde heeft als live
                         for m in v.into_iter().rev() {
                             n += 1;
-                            let _ = tx.send(Binnen::Melding(m)).await;
+                            let _ = tx.send(Binnen::Melding(Box::new(m))).await;
                         }
                     }
                     Err(e) => warn!("history van {}: {e}", sample.key_expr()),
@@ -731,7 +731,7 @@ async fn zenoh_ingest(session: zenoh::Session, prefix: String, tx: mpsc::Sender<
             s = msg.recv_async() => {
                 let s = s.map_err(|e| anyhow!("{e}"))?;
                 match serde_json::from_slice::<Message>(&s.payload().to_bytes()) {
-                    Ok(m) => { let _ = tx.send(Binnen::Melding(m)).await; }
+                    Ok(m) => { let _ = tx.send(Binnen::Melding(Box::new(m))).await; }
                     Err(e) => debug!("onleesbaar bericht op {}: {e}", s.key_expr()),
                 }
             }

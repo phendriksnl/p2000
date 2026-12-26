@@ -9,10 +9,14 @@ pub mod afkortingen;
 pub mod api;
 pub mod grenzen;
 pub mod incident;
+// Coördinaten als 6.2831 zijn geen benadering van TAU (gegenereerde data).
+#[allow(clippy::approx_constant)]
 mod grenzen_data;
 pub mod regio;
 pub mod vraag;
 pub mod zoek;
+// Gegenereerde woonplaatsenlijst is bewust één grote const-array.
+#[allow(clippy::large_const_arrays)]
 mod regio_data;
 
 /// Herkent een opgeschaald/groot incident aan de meldingtekst en geeft een kort label terug.

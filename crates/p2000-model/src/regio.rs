@@ -4,6 +4,7 @@
 //! 1. een woonplaats in de tekst (CBS-woonplaatsen, [`regio_data`](crate::regio_data)): waar het incident is;
 //! 2. het eenheidsnummer van de ambulance (`13162`, `AMBU 17116`, `: 15115`): de eerste twee cijfers zijn het
 //!    regionummer; ook gebruikt om dubbele plaatsnamen (Bergen, Hengelo) te kiezen.
+//!
 //! Capcodes zelf helpen weinig: veel meldingen gaan via gedeelde meldkamer-capcodes (2029xxx).
 
 use crate::regio_data::{REGIOS, WOONPLAATSEN};

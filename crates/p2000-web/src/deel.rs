@@ -506,7 +506,7 @@ pub async fn kaart_png_gecachet(l: &Locatie) -> Result<Vec<u8>> {
         tracing::warn!("kaartcache {}: {e}", pad.display());
     }
     static TELLER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    if TELLER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 200 == 0 {
+    if TELLER.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(200) {
         tokio::task::spawn_blocking(move || opruimen(&map));
     }
     Ok(png)
