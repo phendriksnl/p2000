@@ -1,5 +1,62 @@
 # Alles-in-één static binary (`p2000` voor CoreMP135 + RTL-SDR)
 
+## Werkende eerste versie — 26 december 2026
+
+`crates/p2000` is de lokale webserver. De centrale `p2000-web` met SurrealDB blijft afzonderlijk.
+`crates/p2000-lokaal` deelt de USB-ontvangst en SQLite-opslag met de
+[zelfstandige TUI](../crates/p2000-tui/README.md). De radio gebruikt `rtlsdr-nusb` en geeft CU8-blokken
+rechtstreeks aan de Rust-bibliotheek `flex-decoder`. Geen externe radio- of databaseservice nodig.
+
+```sh
+# Eerst dist/web maken met de vereisten uit P2000-WEB.md (inclusief brotli).
+scripts/build-web.sh --alleen-ui
+scripts/build-lokaal.sh
+cp deploy/p2000.toml.example p2000.toml
+umask 077
+dist/lokaal/x86_64-unknown-linux-musl/p2000 p2000.toml
+```
+
+Open `http://127.0.0.1:8080/` of `/app/`. Het voorbeeld bindt alleen lokaal. `rtl = false` maakt
+archiefgebruik zonder radio mogelijk. `serieel` kan als alternatief of naast RTL aan. `lcd` activeert
+ook touch; `ups` is een NUT-adres voor de LCD-regel. `masten` wijst optioneel naar een JSON-lijst.
+Bij een kale `cargo build -p p2000` is alleen de API ingebouwd. De release gebruikt `--features embed-web`:
+de server levert Brotli of pakt op verzoek uit voor browsers op HTTP.
+
+- SQLite met WAL, FTS5-trigrammen, bewaartermijn, zoekfilters en tellingen. Gelijke tekst binnen drie
+  minuten wordt samengevoegd. Gelijke volledige postcode binnen 15 minuten geeft een vermoedelijke bundel.
+  Spoedprioriteit zegt niets met zekerheid over ernst of afloop.
+- REST: `/api/meldingen`, `/api/melding/{id}`, `/api/bundel/{id}`, `/api/lopend`, `/api/stats`,
+  `/api/nodes`, `/api/masten`; live via `/api/live` en `/api/sse`. Deelroutes verwijzen naar de app.
+- `mcp = true` activeert `POST /mcp` voor lokale clients zonder browser-Origin: `zoek_meldingen`,
+  `statistiek`, `lopende_incidenten`, `bundel_detail`, `ontvangers_status`. Geen vrije SQL.
+- Afwijkingen van het ontwerp hieronder: de lokale opslagtrait heeft één implementatie. Lokale statistieken
+  gebruiken SQL-groepering zonder uurcache. Deze editie heeft geen serververrijking met PDOK, externe feeds,
+  push, RSS, Query Builder, APK, Zenoh of MQTT. De gedeelde frontend toont ook opties die alleen centraal
+  werken. Kaarttegels en externe lagen kunnen een internetverbinding gebruiken.
+
+### Images
+
+De images gebruiken `deploy/p2000-image.toml`: RTL aan, zeven dagen bewaren, geen MCP, luisteren op alle
+interfaces op poort 8080 **zonder authenticatie**. Alleen op een afgeschermd LAN. Geen portforwarding.
+
+- `scripts/image-oci.sh` maakt met `umoci` twee OCI-archieven in `dist/lokaal/`, voor amd64 en ARMv7.
+  Geef uid/gid 65534 schrijfrechten in een gekoppelde `/data`, toegang tot het gewenste USB-apparaat
+  en publiceer poort 8080 alleen op loopback. Een eigen `/p2000.toml` kan als alleen-lezen bestand mee.
+- `scripts/image-coremp135.sh <uitgepakt.img>` gebruikt de
+  [M5Stack Buildroot-uitgave van 28 juni 2024](https://m5stack.oss-cn-shenzhen.aliyuncs.com/resource/linux/coremp135/M5_CoreMP135_buildroot_20240628.7z).
+  Vereist `sfdisk`, `debugfs`, `resize2fs` en `e2fsck`. Het script controleert de SHA256 van de bekende
+  invoer en wijzigt uitsluitend een kopie. Uitvoer: `dist/lokaal/coremp135.img` (512 MiB).
+  Het vergroot partitie 5, schakelt de fabrieks-SSH-dienst uit en installeert `/opt/p2000`,
+  `/etc/p2000.toml`, `mdev`-rechten voor de gangbare RTL-dongles en de BusyBox-startdienst `S99p2000`.
+  Controleer voor gebruik de fabrieksinstellingen, klok, DHCP-adres, opslagruimte en USB-rechten.
+  Geen gegarandeerde mDNS-naam. Dit oudere fabrieksimage is een proefopstelling; niet publiek aanbieden.
+
+Controle: `cargo test -p p2000 -p p2000-lokaal -p p2000-tui --features embed-web` en
+`python3 scripts/test-lokaal.py` (statische x86-64-release met virtuele seriële poort).
+Hardware, USB-ontvangst, LCD, touch en daadwerkelijke SD-boot zijn nog niet op het bord getest.
+
+## Oorspronkelijk ontwerp en streefwaarden
+
 Ontwerpplan om van losse diensten (`p2000coremp135`, `p2000-sdr`, `zenohd`, `surrealdb`, `p2000-web`, losse
 `dist/web/`-map) toe te groeien naar **één statische binary** (`armv7-unknown-linux-musleabihf` én `x86_64-musl`)
 die in een minimaal SD-kaart- of containerimage past. Doel: een gebruiker met een CoreMP135 en RTL-SDR (of T-Echo)

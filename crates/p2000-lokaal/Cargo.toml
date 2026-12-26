@@ -1,0 +1,15 @@
+[package]
+name = "p2000-lokaal"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+p2000-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+flex-decoder = { path = "../flex-decoder", default-features = false }
+anyhow = "1"
+chrono = "0.4"
+rtlsdr-nusb = "0.3.1"
+rusqlite = { version = "0.38", features = ["bundled"] }

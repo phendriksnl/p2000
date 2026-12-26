@@ -1,0 +1,36 @@
+[package]
+name = "p2000"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+default = ["sqlite"]
+embed-web = ["dep:brotli-decompressor"]
+sqlite = ["dep:p2000-lokaal"]
+
+[[bin]]
+name = "p2000"
+required-features = ["sqlite"]
+
+[dependencies]
+p2000-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+p2000-lokaal = { workspace = true, optional = true }
+actix-web = { version = "4", default-features = false, features = ["macros"] }
+actix-ws = "0.3"
+anyhow = "1"
+brotli-decompressor = { version = "5", optional = true }
+chrono = "0.4"
+embedded-graphics = "0.8"
+futures-util = "0.3"
+serialport = { version = "4", default-features = false }
+tokio = { version = "1", features = ["sync", "time", "macros", "io-util", "net"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[dev-dependencies]
+png = "0.17"

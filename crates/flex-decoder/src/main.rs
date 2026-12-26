@@ -16,7 +16,7 @@
 //! fouten, BIW/adressen/vectoren, ALN/NUM/TON, groepen). Later: AMQP.
 //! Dit programma zendt niets uit: het is een ontvanger.
 
-mod uitvoer;
+use flex_decoder::uitvoer;
 mod zenoh_uit;
 
 use flex::Bericht;

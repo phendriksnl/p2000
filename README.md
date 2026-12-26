@@ -8,6 +8,10 @@ Live: **[p2000.barfu.nl](https://p2000.barfu.nl)** (publiek, zonder login).
 
 Persoonlijk project, afgestemd op de eigen hardware; geen product en geen ondersteuning.
 
+**Zelf ontvangen:** [statische webserver en CoreMP135-image](docs/ALLES-IN-EEN.md) of de
+[zelfstandige terminalontvanger met tabel, zoeken en optionele UDP-broadcast](crates/p2000-tui/README.md).
+Beide lezen een RTL-SDR via USB en delen hetzelfde lokale SQLite-formaat.
+
 ![P2000-webapp: lijst met live meldingen, filters en kaart van Nederland](docs/img/p2000-web.jpg)
 
 ## Functies

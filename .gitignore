@@ -1,4 +1,9 @@
 /target
+/crates/p2000/target/
+*.db
+*.db-shm
+*.db-wal
+/p2000.toml
 /dist
 result
 result-*
