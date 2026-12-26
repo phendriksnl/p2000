@@ -690,6 +690,11 @@ async fn main() -> Result<()> {
         Ok(n) => info!("regio/test aangevuld voor {n} meldingen"),
         Err(e) => warn!("aanvullen: {e:#}"),
     }
+    match geo::overgang_v4(&db).await {
+        Ok(0) => {}
+        Ok(n) => info!("geo: {n} meldingen met een plek naar versie 4 gezet"),
+        Err(e) => warn!("geo: overgang naar versie 4: {e:#}"),
+    }
 
     let (live_tx, _) = broadcast::channel::<String>(256);
     tokio::spawn(db::live(db.clone(), live_tx.clone()));

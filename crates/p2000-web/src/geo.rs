@@ -327,8 +327,9 @@ async fn bundelen(db: &Db, id: &str, tijd: &str, l: &Locatie) -> Result<()> {
 }
 
 /// Overgang 3 -> 4 raakt alleen meldingen zonder plek: die met een plek gaan direct naar 4. In porties: één UPDATE
-/// over de hele tabel liet SurrealDB in een container van 2 GB door de OOM-killer stoppen (lokaal, zonder limiet:
-/// "Memtable arena is full"); porties van 1000 lukken wel.
+/// Vóór de live queries aanroepen (zoals `db::aanvullen`): elke portie geeft anders 1000 notificaties en SurrealDB
+/// sluit de WebSocket als de client die niet bijhoudt. Eén UPDATE over de hele tabel liet SurrealDB in een container
+/// van 2 GB door de OOM-killer stoppen (lokaal, zonder limiet: "Memtable arena is full"); porties van 1000 lukken wel.
 pub(crate) async fn overgang_v4(db: &Db) -> Result<usize> {
     let mut totaal = 0;
     loop {
@@ -352,11 +353,6 @@ pub(crate) async fn overgang_v4(db: &Db) -> Result<usize> {
 
 /// Achtergrondtaak: blijft lokaliseren; meldt de voortgang van de inhaalslag.
 pub async fn lokaliseren(db: Db, uit: tokio::sync::mpsc::Sender<String>) {
-    match overgang_v4(&db).await {
-        Ok(0) => {}
-        Ok(n) => info!("geo: {n} meldingen met een plek naar versie 4 gezet"),
-        Err(e) => warn!("geo: overgang naar versie 4: {e:#}"),
-    }
     let mut totaal = 0usize;
     loop {
         match portie(&db, Some(&uit)).await {
