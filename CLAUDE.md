@@ -53,7 +53,7 @@ Overzicht: `README.md`; details in `docs/`.
 | `crates/p2000-ui` | egui-frontend: `src/` (app, `stijl.rs`, `wind.rs`, `lagen.rs`, kaartlagen, `iconen.rs` + atlas, tabel, builder, replay), `build.rs` (`P2000_VERSIE`), `iconen/` (56 SVG-bronnen, `scripts/iconen.sh`), `web/` (`site.html` op `/`, `index.html` op `/app/`, `sw.js`, `android.html`), `android/` (Gradle + Kotlin, FCM) |
 | `crates/flex`, `crates/flex-decoder` | eigen FLEX-decoder: protocol/BCH(1- en 2-bit)/framelaag (`flex::frame`)/multimon-parser/ontdubbelen + binary (`--invoer cs16\|cu8\|json`, feature `zenoh`); zie `crates/flex-decoder/README.md` |
 | `crates/flex-dsp` | DSP zonder afhankelijkheden (RTL-SDR-IQ → basisband 25,6 kS/s + FM-audio, symboolklok `framesync`) en bin `flex-opname` (doorlopende opnames, dienst `p2000-sdr`) |
-| `docs/` | `DECODER.md` (topics, MQTT, HA, UPS), `P2000-WEB.md` (webapp, API, valkuilen SurrealDB 3), `flex-decoder/` (ONTWERP, BOUWPLAN, OPNAMES, ML-DEMODULATOR), `ANTENNE-GROUNDPLANE.md` |
+| `docs/` | `DECODER.md` (topics, MQTT, HA, UPS), `P2000-WEB.md` (webapp, API, valkuilen SurrealDB 3), `ALLES-IN-EEN.md` (ontwerp 1 static binary), `ZENDERANALYSE.md`, `flex-decoder/` (ONTWERP, BOUWPLAN, OPNAMES, ML-DEMODULATOR), `ANTENNE-GROUNDPLANE.md` |
 | `scripts/` | `build.sh`, `build-web.sh`, `build-android.sh`, `iconen.sh`, `deploy.sh`, `deploy-p2000.sh`, `deploy-sdr.sh`, Python-scripts voor capcodes/posten/grenzen/regio's, `llm/` (regeltoetsing + gouden set + distillatieproef), `extern/` (`alarmeringen.py`, `dashpatch.py` voor archiefherstel) |
 | `deploy/` | systemd-units, udev-regel, `zenohd.json5`, NUT, firewall, voorbeeldinstellingen, `p2000-sdr*` (RTL-SDR-opnameketen) |
 | `nix/android-sdk.nix` | Android-SDK voor `scripts/build-android.sh` |
