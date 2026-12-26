@@ -196,6 +196,8 @@ pub enum Inbox {
     Radar(Result<RadarInfo, String>),
     /// Optionele opstelpunten/masten (`/api/masten`).
     Masten(Result<Vec<Mast>, String>),
+    /// Open-Meteo wind- en neerslagrooster over Nederland (Windy-stijl vectorlaag).
+    Wind(Result<crate::wind::WindVeld, String>),
 }
 
 /// Optioneel opstelpunt/zendmast voor de kaartlaag (uit `/api/masten`).
@@ -428,6 +430,10 @@ pub struct App {
     warmte_tex: Option<egui::TextureHandle>,
     /// Buienradar-overlay (RainViewer) op de kaart.
     buienradar: bool,
+    /// Windy-stijl wind- en neerslaglaag (Open-Meteo, werkt op alle zoomlagen).
+    wind_tonen: bool,
+    wind_veld: Option<crate::wind::WindVeld>,
+    wind_gehaald: f64,
     /// Huidig RainViewer-radarpad; leeg = nog niet opgehaald.
     radar_pad: String,
     /// Tijd (egui) van de laatste radar-info-ophaal.
@@ -600,6 +606,9 @@ impl App {
             kaart_paneel_open: cc.storage.and_then(|st| eframe::get_value(st, "kaart_paneel_open")).unwrap_or(false),
             warmte_tex: None,
             buienradar: cc.storage.and_then(|st| eframe::get_value(st, "buienradar")).unwrap_or(false),
+            wind_tonen: cc.storage.and_then(|st| eframe::get_value(st, "wind_tonen")).unwrap_or(false),
+            wind_veld: None,
+            wind_gehaald: f64::NEG_INFINITY,
             radar_pad: String::new(),
             radar_gehaald: f64::NEG_INFINITY,
             radar_tegels: None,
@@ -744,6 +753,8 @@ impl App {
                 Inbox::Helis(Err(_)) => {}
                 Inbox::Masten(Ok(v)) => self.masten = v,
                 Inbox::Masten(Err(_)) => {}
+                Inbox::Wind(Ok(v)) => self.wind_veld = Some(v),
+                Inbox::Wind(Err(_)) => {}
                 Inbox::Lopend(Ok(v)) => self.lopend = v,
                 Inbox::Lopend(Err(e)) => self.fout = Some(format!("lopende incidenten laden: {e}")),
                 Inbox::Feed(Ok(v)) => {
@@ -2400,6 +2411,21 @@ impl App {
         if self.buienradar && ui.input(|i| i.time) - self.radar_gehaald > 300.0 {
             self.haal_radar(ui.ctx());
         }
+        // Windy-stijl windlaag (Open-Meteo): elke 15 min verversen zolang de laag aan staat.
+        if self.wind_tonen && ui.input(|i| i.time) - self.wind_gehaald > 900.0 {
+            self.wind_gehaald = ui.input(|i| i.time);
+            let tx = self.tx.clone();
+            let ctx = ui.ctx().clone();
+            ehttp::fetch(ehttp::Request::get(crate::wind::url()), move |res| {
+                let uit = match res {
+                    Ok(r) if r.ok => crate::wind::parse(&r.bytes),
+                    Ok(r) => Err(format!("wind HTTP {}", r.status)),
+                    Err(e) => Err(e),
+                };
+                let _ = tx.send(Inbox::Wind(uit));
+                ctx.request_repaint();
+            });
+        }
         // Optionele mastenlaag pas ophalen als de gebruiker hem aanzet.
         if self.masten_tonen && !self.masten_gehaald {
             self.masten_gehaald = true;
@@ -2415,6 +2441,7 @@ impl App {
         }
         let map = map
             .with_plugin(Grenzen { laag: self.kaartlaag, nadruk: self.filter.regios.clone() })
+            .with_plugin(crate::wind::WindLaag { veld: if self.wind_tonen { self.wind_veld.clone() } else { None } })
             .with_plugin(Posten { lijnen })
             .with_plugin(Masten { lijst: if self.masten_tonen { self.masten.clone() } else { Vec::new() } })
             .with_plugin(Helis { lijst: if self.helis_tonen { self.helis.clone() } else { Vec::new() } });
@@ -2497,6 +2524,10 @@ impl App {
                                 crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("ui-warmte"), r, p.rood);
                                 ui.checkbox(&mut self.warmtekaart, RichText::new("warmtekaart").small())
                                     .on_hover_text("dichtheid van de zichtbare meldingen als gekleurde waas");
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                                crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("ui-wind"), r, p.accent);
+                                ui.checkbox(&mut self.wind_tonen, RichText::new("wind").small())
+                                    .on_hover_text("Windy-stijl windstroomlijnen en neerslag (Open-Meteo, werkt op alle zoomlagen)");
                                 let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
                                 crate::iconen::teken(ui.painter(), &tex, crate::iconen::index("ui-regen"), r, p.tekst);
                                 ui.checkbox(&mut self.buienradar, RichText::new("buienradar").small())
@@ -3331,6 +3362,7 @@ impl eframe::App for App {
         eframe::set_value(storage, "warmtekaart", &self.warmtekaart);
         eframe::set_value(storage, "kaart_paneel_open", &self.kaart_paneel_open);
         eframe::set_value(storage, "buienradar", &self.buienradar);
+        eframe::set_value(storage, "wind_tonen", &self.wind_tonen);
         eframe::set_value(storage, "wallboard_feeds", &self.wallboard_feeds);
         eframe::set_value(storage, "wallboard_ticker_sec", &self.wallboard_ticker_sec);
         eframe::set_value(storage, "streams", &self.streams);

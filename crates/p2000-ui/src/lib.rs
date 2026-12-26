@@ -12,6 +12,7 @@ pub mod kaartlagen;
 pub mod replay;
 pub mod stijl;
 pub mod tabel;
+pub mod wind;
 
 pub use app::App;
 

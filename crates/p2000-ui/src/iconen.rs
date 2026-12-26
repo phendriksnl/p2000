@@ -7,13 +7,13 @@
 use egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Shape, Stroke, TextureHandle};
 
 /// Namen in de volgorde van de atlas (alfabetisch, zoals de bestandsnamen).
-pub const ICONEN: [&str; 55] = [
+pub const ICONEN: [&str; 56] = [
     "alarm", "ambulance", "autovlam", "bliksem", "botsing", "brancard", "brug", "co", "contact", "dier", "druppel",
     "gebouw", "gevaar", "geweld", "golf", "grip", "hart", "heli", "herbezetting", "huisvlam", "kegel", "lift", "mast",
     "melder", "moersleutel", "nav-api", "nav-kaart", "nav-lopend", "nav-meldingen", "nav-query", "nav-stats",
     "nav-tabel", "oefening", "oog", "personen", "punt", "rook", "schild", "schip", "slot", "snel", "stank",
     "thema-donker", "thema-grijs", "thema-licht", "thema-systeem", "trein", "ui-deel", "ui-filter", "ui-kaartpin",
-    "ui-regen", "ui-warmte", "vergrootglas", "vlag", "vlam",
+    "ui-regen", "ui-warmte", "ui-wind", "vergrootglas", "vlag", "vlam",
 ];
 const PER_RIJ: usize = 8;
 const ATLAS: &[u8] = include_bytes!("iconen.png");
