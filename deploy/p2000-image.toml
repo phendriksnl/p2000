@@ -1,0 +1,6 @@
+# Alleen voor een afgeschermd LAN of een container met lokaal gepubliceerde poort.
+luister = "0.0.0.0:8080"
+database = "/data/p2000.db"
+bewaardagen = 7
+rtl = true
+mcp = false

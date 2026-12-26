@@ -534,6 +534,7 @@ mod preview {
             let (r, g, bl) = ((v >> 11) & 31, (v >> 5) & 63, v & 31);
             [(r * 255 / 31) as u8, (g * 255 / 63) as u8, (bl * 255 / 31) as u8]
         }).collect();
+        std::fs::create_dir_all(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
         let f = std::fs::File::create(format!("{}/target/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let mut e = png::Encoder::new(f, 320, 240);
         e.set_color(png::ColorType::Rgb);
@@ -547,6 +548,7 @@ mod preview {
             let (r, g, bl) = ((v >> 11) & 31, (v >> 5) & 63, v & 31);
             [(r * 255 / 31) as u8, (g * 255 / 63) as u8, (bl * 255 / 31) as u8]
         }).collect();
+        std::fs::create_dir_all(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
         let f = std::fs::File::create(format!("{}/target/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let mut e = png::Encoder::new(f, 320, 240);
         e.set_color(png::ColorType::Rgb);

@@ -7,6 +7,7 @@ resolver = "2"
 
 [workspace.dependencies]
 p2000-model = { path = "crates/p2000-model" }
+p2000-lokaal = { path = "crates/p2000-lokaal" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

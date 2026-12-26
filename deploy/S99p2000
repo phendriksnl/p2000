@@ -1,0 +1,20 @@
+#!/bin/sh
+case "$1" in
+  start)
+    umask 077
+    # Ook al aangesloten ontvangers de juiste rechten geven.
+    for dev in /sys/bus/usb/devices/*; do
+      [ -r "$dev/idVendor" ] || continue
+      case "$(cat "$dev/idVendor"):$(cat "$dev/idProduct")" in
+        0bda:2832|0bda:2838)
+          pad=$(printf '/dev/bus/usb/%03d/%03d' "$(cat "$dev/busnum")" "$(cat "$dev/devnum")")
+          chown 65534:65534 "$pad"
+          chmod 600 "$pad"
+          ;;
+      esac
+    done
+    start-stop-daemon -S -b -m -p /run/p2000.pid -c 65534:65534 -x /opt/p2000 -- /etc/p2000.toml
+    ;;
+  stop) start-stop-daemon -K -p /run/p2000.pid -x /opt/p2000 ;;
+  *) exit 1 ;;
+esac

@@ -1,0 +1,12 @@
+# Lokale installatie. Kies alleen een LAN-adres op een vertrouwd netwerk; geen authenticatie.
+luister = "127.0.0.1:8080"
+database = "p2000.db"
+bewaardagen = 30
+rtl = true
+ppm = 0
+# gain_db = 32.8
+# serieel = "/dev/p2000"
+# lcd = "/dev/fb1"
+# ups = "ups@127.0.0.1:3493"
+# masten = "masten.json"
+mcp = false
