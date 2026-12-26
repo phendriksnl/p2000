@@ -1,12 +1,12 @@
 //! Helikopters boven Nederland via ADS-B (adsb.lol, open data, ODbL): elke 20 s één opvraging (curl, lage
 //! prioriteit), alleen rotorcraft; naar alle browsers via `/api/live` en op te vragen via `/api/helikopters`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use p2000_model::api::{Heli, LiveEvent};
 use serde_json::Value;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tracing::debug;
 
 /// Midden van Nederland en straal in zeemijlen (dekt het hele land en de randen).
@@ -41,15 +41,15 @@ async fn ophalen() -> anyhow::Result<Vec<Heli>> {
     Ok(v["ac"].as_array().map(|a| a.iter().filter_map(naar_heli).collect()).unwrap_or_default())
 }
 
-pub async fn volgen(laatste: Arc<Mutex<Vec<Heli>>>, live: broadcast::Sender<String>) {
+pub async fn volgen(laatste: watch::Sender<Vec<Heli>>, live: broadcast::Sender<Arc<str>>) {
     let mut t = tokio::time::interval(Duration::from_secs(20));
     loop {
         t.tick().await;
         match ophalen().await {
             Ok(lijst) => {
-                *laatste.lock().unwrap() = lijst.clone();
+                laatste.send_replace(lijst.clone());
                 if let Ok(j) = serde_json::to_string(&LiveEvent::Helikopters { lijst }) {
-                    let _ = live.send(j);
+                    let _ = live.send(Arc::<str>::from(j));
                 }
             }
             Err(e) => debug!("helikopters: {e:#}"),

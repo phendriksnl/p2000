@@ -33,8 +33,9 @@ use p2000_model::api::LiveEvent;
 use p2000_model::vraag::Vraag;
 use p2000_model::Message;
 use serde::Deserialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::sync::{broadcast, mpsc, Semaphore};
+use tokio::sync::{broadcast, mpsc, watch, Semaphore};
 use tracing::{debug, info, warn};
 
 #[derive(Parser, Debug, Clone)]
@@ -102,17 +103,28 @@ struct Args {
     knmi_api_key: Option<String>,
 }
 
+/// Eenvoudige tellers voor `/metrics` (Prometheus-tekstformaat).
+#[derive(Default)]
+struct Metrics {
+    ingest_ok: AtomicU64,
+    ingest_retries: AtomicU64,
+    ws_lagged: AtomicU64,
+    ws_actief: AtomicU64,
+}
+
 struct State {
     db: db::Db,
     lezer: Option<Lezer>,
-    live: broadcast::Sender<String>,
-    helis: std::sync::Arc<std::sync::Mutex<Vec<p2000_model::api::Heli>>>,
+    live: broadcast::Sender<Arc<str>>,
+    helis: watch::Receiver<Vec<p2000_model::api::Heli>>,
     vapid: Option<push::Vapid>,
     fcm: Option<std::sync::Arc<fcm::Fcm>>,
     stats: Arc<db::StatsCache>,
     masten: Arc<Vec<serde_json::Value>>,
     extern_cache: Arc<extern_data::ExternCache>,
     knmi_api_key: Option<String>,
+    ingest_tx: mpsc::Sender<Binnen>,
+    metrics: Arc<Metrics>,
 }
 
 /// De alleen-lezen gebruiker, voor query's van bezoekers.
@@ -347,7 +359,35 @@ async fn api_melding(st: web::Data<State>, id: web::Path<String>) -> actix_web::
 
 #[get("/helikopters")]
 async fn api_helikopters(st: web::Data<State>) -> impl Responder {
-    web::Json(st.helis.lock().unwrap().clone())
+    web::Json(st.helis.borrow().clone())
+}
+
+/// Eenvoudige operationele cijfers (Prometheus-tekstformaat), zonder extra dependencies.
+#[get("/metrics")]
+async fn api_metrics(st: web::Data<State>) -> HttpResponse {
+    let q_diepte = st.ingest_tx.max_capacity() - st.ingest_tx.capacity();
+    let q_max = st.ingest_tx.max_capacity();
+    let body = format!(
+        "# TYPE p2000_ingest_ok_total counter\n\
+         p2000_ingest_ok_total {}\n\
+         # TYPE p2000_ingest_retries_total counter\n\
+         p2000_ingest_retries_total {}\n\
+         # TYPE p2000_ingest_queue_depth gauge\n\
+         p2000_ingest_queue_depth {}\n\
+         # TYPE p2000_ingest_queue_capacity gauge\n\
+         p2000_ingest_queue_capacity {}\n\
+         # TYPE p2000_ws_active gauge\n\
+         p2000_ws_active {}\n\
+         # TYPE p2000_ws_lagged_total counter\n\
+         p2000_ws_lagged_total {}\n",
+        st.metrics.ingest_ok.load(Ordering::Relaxed),
+        st.metrics.ingest_retries.load(Ordering::Relaxed),
+        q_diepte,
+        q_max,
+        st.metrics.ws_actief.load(Ordering::Relaxed),
+        st.metrics.ws_lagged.load(Ordering::Relaxed),
+    );
+    HttpResponse::Ok().content_type("text/plain; version=0.0.4; charset=utf-8").body(body)
 }
 
 #[derive(Deserialize)]
@@ -582,19 +622,21 @@ async fn api_tabel(
 async fn api_sse(st: web::Data<State>) -> HttpResponse {
     use actix_web::web::Bytes;
     let rx = st.live.subscribe();
+    let metrics = st.metrics.clone();
     let ping = tokio::time::interval(Duration::from_secs(25));
     let hallo = serde_json::to_string(&LiveEvent::Hallo { versie: env!("CARGO_PKG_VERSION").into() }).unwrap_or_default();
     let eerste = futures_util::stream::once(async move { Ok::<_, actix_web::Error>(Bytes::from(format!("retry: 3000\ndata: {hallo}\n\n"))) });
-    let rest = futures_util::stream::unfold((rx, ping), |(mut rx, mut ping)| async move {
-        loop {
-            tokio::select! {
-                _ = ping.tick() => return Some((Ok::<_, actix_web::Error>(Bytes::from_static(b": ping\n\n")), (rx, ping))),
-                m = rx.recv() => match m {
-                    Ok(msg) => return Some((Ok(Bytes::from(format!("data: {msg}\n\n"))), (rx, ping))),
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => return None,
-                },
-            }
+    let rest = futures_util::stream::unfold((rx, ping, metrics), |(mut rx, mut ping, metrics)| async move {
+        tokio::select! {
+            _ = ping.tick() => Some((Ok::<_, actix_web::Error>(Bytes::from_static(b": ping\n\n")), (rx, ping, metrics))),
+            m = rx.recv() => match m {
+                Ok(msg) => Some((Ok(Bytes::from(format!("data: {msg}\n\n"))), (rx, ping, metrics))),
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    metrics.ws_lagged.fetch_add(n, Ordering::Relaxed);
+                    Some((Ok(Bytes::from_static(b"event: lagged\ndata: {}\n\n")), (rx, ping, metrics)))
+                }
+                Err(broadcast::error::RecvError::Closed) => None,
+            },
         }
     });
     HttpResponse::Ok()
@@ -609,18 +651,25 @@ async fn api_sse(st: web::Data<State>) -> HttpResponse {
 async fn api_live(req: HttpRequest, body: web::Payload, st: web::Data<State>) -> actix_web::Result<HttpResponse> {
     let (resp, mut session, mut inkomend) = actix_ws::handle(&req, body)?;
     let mut rx = st.live.subscribe();
+    let metrics = st.metrics.clone();
     actix_web::rt::spawn(async move {
+        metrics.ws_actief.fetch_add(1, Ordering::Relaxed);
         let hallo = LiveEvent::Hallo { versie: env!("CARGO_PKG_VERSION").into() };
         if session.text(serde_json::to_string(&hallo).unwrap_or_default()).await.is_err() {
+            metrics.ws_actief.fetch_sub(1, Ordering::Relaxed);
             return;
         }
         let mut ping = tokio::time::interval(Duration::from_secs(20));
         loop {
             tokio::select! {
                 m = rx.recv() => match m {
-                    Ok(t) => if session.text(t).await.is_err() { break },
-                    // Client te traag: berichten gemist, frontend haalt bij een gat zelf opnieuw op
-                    Err(broadcast::error::RecvError::Lagged(n)) => debug!("ws: {n} events overgeslagen"),
+                    Ok(t) => if session.text(t.to_string()).await.is_err() { break },
+                    // Client te traag: sluiten zodat die binnen ~3 s opnieuw verbindt en `herlaad()` uitvoert.
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        metrics.ws_lagged.fetch_add(n, Ordering::Relaxed);
+                        debug!("ws: {n} events overgeslagen, sluiten voor herlaad");
+                        break;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 m = inkomend.next() => match m {
@@ -632,6 +681,7 @@ async fn api_live(req: HttpRequest, body: web::Payload, st: web::Data<State>) ->
             }
         }
         let _ = session.close(None).await;
+        metrics.ws_actief.fetch_sub(1, Ordering::Relaxed);
     });
     Ok(resp)
 }
@@ -700,7 +750,12 @@ async fn zenoh_open(args: &Args) -> Result<zenoh::Session> {
 }
 
 /// Abonnementen op berichten en status, plus eenmalig de history van alle nodes.
-async fn zenoh_ingest(session: zenoh::Session, prefix: String, tx: mpsc::Sender<Binnen>) -> Result<()> {
+async fn zenoh_ingest(
+    session: zenoh::Session,
+    prefix: String,
+    tx: mpsc::Sender<Binnen>,
+    mut stop: watch::Receiver<bool>,
+) -> Result<()> {
     let msg = session.declare_subscriber(format!("{prefix}/*/msg")).await.map_err(|e| anyhow!("{e}"))?;
     let status = session.declare_subscriber(format!("{prefix}/*/status")).await.map_err(|e| anyhow!("{e}"))?;
 
@@ -728,6 +783,11 @@ async fn zenoh_ingest(session: zenoh::Session, prefix: String, tx: mpsc::Sender<
 
     loop {
         tokio::select! {
+            _ = stop.changed() => {
+                if *stop.borrow() {
+                    return Ok(());
+                }
+            }
             s = msg.recv_async() => {
                 let s = s.map_err(|e| anyhow!("{e}"))?;
                 match serde_json::from_slice::<Message>(&s.payload().to_bytes()) {
@@ -805,28 +865,55 @@ async fn main() -> Result<()> {
         Err(e) => warn!("geo: overgang naar versie 4: {e:#}"),
     }
 
-    let (live_tx, _) = broadcast::channel::<String>(256);
+    let metrics = Arc::new(Metrics::default());
+    let (stop_tx, stop_rx) = watch::channel(false);
+
+    let (live_tx, _) = broadcast::channel::<Arc<str>>(256);
     tokio::spawn(db::live(db.clone(), live_tx.clone()));
     // Locaties via PDOK (nieuwste eerst, daarna de oude); verse meldingen met plek gaan naar `<prefix>/verrijkt`
     let (verrijkt_tx, mut verrijkt_rx) = mpsc::channel::<String>(64);
     tokio::spawn(geo::lokaliseren(db.clone(), verrijkt_tx));
 
-    // Eén schrijver, zodat samenvoegen van gelijke berichten niet racet
+    // Eén schrijver, zodat samenvoegen van gelijke berichten niet racet.
+    // Bij een korte DB-storing wordt met oplopende wachttijd opnieuw geprobeerd; het kanaal geeft tegendruk.
     let (tx, mut rx) = mpsc::channel::<Binnen>(1024);
-    {
+    let schrijver = {
         let db = db.clone();
+        let metrics = metrics.clone();
+        let mut stop = stop_rx.clone();
         tokio::spawn(async move {
             while let Some(b) = rx.recv().await {
-                let r = match &b {
-                    Binnen::Melding(m) => db::ingest(&db, m).await,
-                    Binnen::Status(v) => db::node_status(&db, v).await,
-                };
-                if let Err(e) = r {
-                    warn!("opslaan: {e:#}");
+                let mut wacht = Duration::from_millis(500);
+                let mut poging = 0u32;
+                loop {
+                    let r = match &b {
+                        Binnen::Melding(m) => db::ingest(&db, m).await,
+                        Binnen::Status(v) => db::node_status(&db, v).await,
+                    };
+                    match r {
+                        Ok(()) => {
+                            metrics.ingest_ok.fetch_add(1, Ordering::Relaxed);
+                            break;
+                        }
+                        Err(e) => {
+                            poging += 1;
+                            metrics.ingest_retries.fetch_add(1, Ordering::Relaxed);
+                            if poging >= 6 || *stop.borrow() {
+                                warn!("opslaan opgegeven na {poging} pogingen: {e:#}");
+                                break;
+                            }
+                            warn!("opslaan mislukt (poging {poging}), opnieuw over {wacht:?}: {e:#}");
+                            tokio::select! {
+                                _ = tokio::time::sleep(wacht) => {}
+                                _ = stop.changed() => {}
+                            }
+                            wacht = (wacht * 2).min(Duration::from_secs(10));
+                        }
+                    }
                 }
             }
-        });
-    }
+        })
+    };
 
     let session = zenoh_open(&args).await?;
     {
@@ -869,17 +956,26 @@ async fn main() -> Result<()> {
         });
     }
     info!("zenoh sessie {}", session.zid());
-    {
-        let (args, p, tx) = (args.clone(), prefix.clone(), tx.clone());
+    let ingest_taak = {
+        let (args, p, tx, mut stop) = (args.clone(), prefix.clone(), tx.clone(), stop_rx.clone());
         let mut s = session.clone();
         tokio::spawn(async move {
             // Bij een fout (bijv. herstart van zenohd) opnieuw abonneren, zo nodig met een nieuwe sessie;
             // de backfill daarna is onschuldig, dubbele meldingen worden samengevoegd
             loop {
-                if let Err(e) = zenoh_ingest(s.clone(), p.clone(), tx.clone()).await {
+                if *stop.borrow() {
+                    break;
+                }
+                if let Err(e) = zenoh_ingest(s.clone(), p.clone(), tx.clone(), stop.clone()).await {
                     warn!("zenoh: {e:#}");
                 }
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                if *stop.borrow() {
+                    break;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                    _ = stop.changed() => break,
+                }
                 if s.is_closed() {
                     match zenoh_open(&args).await {
                         Ok(n) => s = n,
@@ -888,8 +984,8 @@ async fn main() -> Result<()> {
                 }
                 info!("zenoh: opnieuw abonneren");
             }
-        });
-    }
+        })
+    };
 
     {
         let (db, dagen) = (db.clone(), args.bewaar_dagen);
@@ -904,8 +1000,8 @@ async fn main() -> Result<()> {
         });
     }
 
-    let helis = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    tokio::spawn(helis::volgen(helis.clone(), live_tx.clone()));
+    let (helis_tx, helis_rx) = watch::channel(Vec::new());
+    tokio::spawn(helis::volgen(helis_tx, live_tx.clone()));
     // Statistiek niet bij het opstarten in één klap over 31 dagen trekken: vul alleen de laatste 24 uur vooraf,
     // de rest laadt `db::stats` in porties van 24 uur zodra iemand 7/30 dagen opvraagt (zonder de WS te blokkeren).
     let stats = Arc::new(db::StatsCache::default());
@@ -925,25 +1021,29 @@ async fn main() -> Result<()> {
         db,
         lezer,
         live: live_tx,
-        helis,
+        helis: helis_rx,
         vapid,
         fcm,
         stats,
         masten,
         extern_cache,
         knmi_api_key: args.knmi_api_key.clone(),
+        ingest_tx: tx.clone(),
+        metrics,
     });
+    // Eigen referentie op `tx` loslaten zodat `schrijver` netjes stopt zodra `ingest_taak` klaar is.
+    drop(tx);
     let static_dir = args.static_dir.clone();
     if !static_dir.join("index.html").exists() {
         warn!("geen frontend in {} (index.html ontbreekt)", static_dir.display());
     }
     info!("http op {}", args.listen);
-    HttpServer::new(move || {
+    let server = HttpServer::new(move || {
         App::new()
             .app_data(state.clone())
             .wrap(middleware::Compress::default())
             // Publieke, alleen-lezen data: ook bruikbaar vanuit webpagina's op andere domeinen
-            .service(web::scope("/api").wrap(middleware::DefaultHeaders::new().add(("Access-Control-Allow-Origin", "*"))).service(api_meldingen).service(api_bundel).service(api_melding).service(api_lopend).service(api_rss).service(api_helikopters).service(api_nodes).service(api_masten).service(api_kazernes).service(api_ziekenhuizen).service(api_politie).service(api_redding).service(api_verkeer).service(api_waarschuwingen).service(api_stats).service(api_live).service(api_sse).service(api_query).service(api_tabel).service(api_push_sleutel).service(api_push_aanmelden).service(api_push_afmelden).service(api_fcm_aanmelden).service(api_fcm_afmelden).service(api_fcm_test).service(api_feed).service(api_img).service(api_builder_get).service(api_builder_post))
+            .service(web::scope("/api").wrap(middleware::DefaultHeaders::new().add(("Access-Control-Allow-Origin", "*"))).service(api_meldingen).service(api_bundel).service(api_melding).service(api_lopend).service(api_rss).service(api_helikopters).service(api_nodes).service(api_masten).service(api_kazernes).service(api_ziekenhuizen).service(api_politie).service(api_redding).service(api_verkeer).service(api_waarschuwingen).service(api_stats).service(api_live).service(api_sse).service(api_metrics).service(api_query).service(api_tabel).service(api_push_sleutel).service(api_push_aanmelden).service(api_push_afmelden).service(api_fcm_aanmelden).service(api_fcm_afmelden).service(api_fcm_test).service(api_feed).service(api_img).service(api_builder_get).service(api_builder_post))
             // Deelbare pagina's met OpenGraph-preview (vóór de statische bestanden)
             .service(deel_melding_kaart)
             .service(deel_incident_kaart)
@@ -964,9 +1064,23 @@ async fn main() -> Result<()> {
     // De CoreMP135 heeft één core; twee workers is ruim voldoende
     .workers(2)
     .bind(&args.listen)?
-    .run()
-    .await?;
-
+    .run();
+    let handle = server.handle();
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        r = server => r?,
+        _ = tokio::signal::ctrl_c() => {
+            info!("SIGINT ontvangen, netjes afsluiten");
+            handle.stop(true).await;
+        }
+        _ = sigterm.recv() => {
+            info!("SIGTERM ontvangen, netjes afsluiten");
+            handle.stop(true).await;
+        }
+    }
+    let _ = stop_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), ingest_taak).await;
+    let _ = tokio::time::timeout(Duration::from_secs(10), schrijver).await;
     let _ = session.close().await;
     Ok(())
 }

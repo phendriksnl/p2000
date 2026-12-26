@@ -801,7 +801,7 @@ fn actie(a: Action) -> Option<Actie> {
 
 /// Live queries op `melding` en `node`; elke wijziging gaat als JSON-`LiveEvent` naar `tx`
 /// (en zo naar alle WebSocket-clients). Herstart de live query als de stroom eindigt.
-pub async fn live(db: Db, tx: broadcast::Sender<String>) {
+pub async fn live(db: Db, tx: broadcast::Sender<std::sync::Arc<str>>) {
     loop {
         let meldingen = db.select::<Vec<Value>>("melding").live().await;
         let nodes = db.select::<Vec<Value>>("node").live().await;
@@ -837,7 +837,7 @@ pub async fn live(db: Db, tx: broadcast::Sender<String>) {
             if let Some(ev) = ev {
                 if let Ok(s) = serde_json::to_string(&ev) {
                     // Geen ontvangers is geen fout
-                    let _ = tx.send(s);
+                    let _ = tx.send(std::sync::Arc::<str>::from(s));
                 }
             }
         }

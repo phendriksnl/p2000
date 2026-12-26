@@ -97,11 +97,22 @@ pub fn verstuur(webhooks: &[Webhook], melding: &Value) -> usize {
         let body = json!({ "melding": melding, "url": format!("/#melding={id}"), "opschaling": opsch }).to_string();
         let url = w.url.clone();
         tokio::spawn(async move {
-            let uit = tokio::process::Command::new("curl")
-                .args(["-s", "-o", "/dev/null", "-m", "10", "-X", "POST", "-H", "Content-Type: application/json", "-d", &body, &url])
-                .output()
-                .await;
-            if let Err(e) = uit {
+            use tokio::io::AsyncWriteExt;
+            let mut kind = match tokio::process::Command::new("curl")
+                .args(["-s", "-o", "/dev/null", "-m", "10", "-X", "POST", "-H", "Content-Type: application/json", "--data-binary", "@-", &url])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+            {
+                Ok(k) => k,
+                Err(e) => {
+                    tracing::warn!("webhook {url}: {e}");
+                    return;
+                }
+            };
+            if let Some(mut stdin) = kind.stdin.take() {
+                let _ = stdin.write_all(body.as_bytes()).await;
+            }
+            if let Err(e) = kind.wait().await {
                 tracing::warn!("webhook {url}: {e}");
             }
         });

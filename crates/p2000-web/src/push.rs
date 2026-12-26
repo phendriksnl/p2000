@@ -295,8 +295,9 @@ pub async fn verstuur(db: &Db, vapid: &Vapid, melding: &Value) -> Result<usize> 
     )
     .to_lowercase();
 
+    use futures_util::StreamExt;
     let abs = abonnees(db).await?;
-    let mut verstuurd = 0;
+    let mut taken = Vec::new();
     for ab in abs {
         let volgt_capcode = !ab.capcodes.is_empty() && caps.iter().any(|c| ab.capcodes.contains(c));
         let groot = ab.opschaling && opsch.is_some();
@@ -313,11 +314,24 @@ pub async fn verstuur(db: &Db, vapid: &Vapid, melding: &Value) -> Result<usize> 
         };
         let aud = origin(&ab.endpoint);
         let jwt = vapid.jwt(&aud)?;
-        match post(&ab.endpoint, &jwt, &vapid.publiek_b64, &body).await {
+        taken.push((ab.endpoint, aud, jwt, body));
+    }
+    let vapid_pub = vapid.publiek_b64.as_str();
+    let resultaten: Vec<(String, String, Result<u16>)> = futures_util::stream::iter(taken)
+        .map(|(endpoint, aud, jwt, body)| async move {
+            let res = post(&endpoint, &jwt, vapid_pub, &body).await;
+            (endpoint, aud, res)
+        })
+        .buffer_unordered(8)
+        .collect()
+        .await;
+    let mut verstuurd = 0;
+    for (endpoint, aud, res) in resultaten {
+        match res {
             Ok(code) if (200..300).contains(&code) => verstuurd += 1,
             Ok(404 | 410) => {
                 tracing::info!("push: abonnement verlopen, opruimen");
-                let _ = afmelden(db, &ab.endpoint).await;
+                let _ = afmelden(db, &endpoint).await;
             }
             Ok(code) => tracing::warn!("push: {code} van {aud}"),
             Err(e) => tracing::warn!("push versturen: {e:#}"),
