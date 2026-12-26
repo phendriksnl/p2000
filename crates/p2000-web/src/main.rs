@@ -17,6 +17,7 @@ mod fcm;
 mod feed;
 mod geo;
 mod helis;
+mod mcp;
 mod push;
 mod samenvoegen;
 mod webhook;
@@ -916,6 +917,8 @@ async fn main() -> Result<()> {
             .service(deel_incident_kaart)
             .service(deel_melding)
             .service(deel_incident)
+            .service(mcp::mcp_info)
+            .service(mcp::mcp_post)
             .route("/p2000-ui_bg.wasm", web::get().to({
                 let d = static_dir.clone();
                 move |req: HttpRequest| wasm(req, d.clone())
