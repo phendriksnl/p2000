@@ -200,6 +200,10 @@ pub enum Inbox {
     Wind(Result<crate::wind::WindVeld, String>),
     /// Open-Meteo luchtkwaliteit (PM2.5, PM10, NO₂, European AQI).
     Lucht(Result<crate::lagen::LuchtVeld, String>),
+    /// Live verkeer/files (`/api/verkeer`).
+    Verkeer(Result<Vec<crate::lagen::VerkeerPunt>, String>),
+    /// KNMI weerwaarschuwingen (`/api/waarschuwingen`).
+    Waarschuwingen(Result<Vec<crate::lagen::Waarschuwing>, String>),
 }
 
 /// Optioneel opstelpunt/zendmast voor de kaartlaag (uit `/api/masten`).
@@ -448,6 +452,14 @@ pub struct App {
     lucht_gehaald: f64,
     /// Steunpuntenlaag (4 Lifeliner-bases met H + posten uit de meldingen).
     steunpunten_tonen: bool,
+    /// Live verkeers-/filelaag (`/api/verkeer`).
+    verkeer_tonen: bool,
+    verkeer_punten: Vec<crate::lagen::VerkeerPunt>,
+    verkeer_gehaald: f64,
+    /// KNMI weerwaarschuwingen (`/api/waarschuwingen`, vereist `KNMI_API_KEY` op de server).
+    waarschuwingen_tonen: bool,
+    waarschuwingen_lijst: Vec<crate::lagen::Waarschuwing>,
+    waarschuwingen_gehaald: f64,
     /// Huidig RainViewer-radarpad; leeg = nog niet opgehaald.
     radar_pad: String,
     /// Tijd (egui) van de laatste radar-info-ophaal.
@@ -631,6 +643,12 @@ impl App {
             lucht_veld: None,
             lucht_gehaald: f64::NEG_INFINITY,
             steunpunten_tonen: cc.storage.and_then(|st| eframe::get_value(st, "steunpunten_tonen")).unwrap_or(false),
+            verkeer_tonen: cc.storage.and_then(|st| eframe::get_value(st, "verkeer_tonen")).unwrap_or(false),
+            verkeer_punten: Vec::new(),
+            verkeer_gehaald: f64::NEG_INFINITY,
+            waarschuwingen_tonen: cc.storage.and_then(|st| eframe::get_value(st, "waarschuwingen_tonen")).unwrap_or(false),
+            waarschuwingen_lijst: Vec::new(),
+            waarschuwingen_gehaald: f64::NEG_INFINITY,
             radar_pad: String::new(),
             radar_gehaald: f64::NEG_INFINITY,
             radar_tegels: None,
@@ -779,6 +797,10 @@ impl App {
                 Inbox::Wind(Err(_)) => {}
                 Inbox::Lucht(Ok(v)) => self.lucht_veld = Some(v),
                 Inbox::Lucht(Err(_)) => {}
+                Inbox::Verkeer(Ok(v)) => self.verkeer_punten = v,
+                Inbox::Verkeer(Err(_)) => {}
+                Inbox::Waarschuwingen(Ok(v)) => self.waarschuwingen_lijst = v,
+                Inbox::Waarschuwingen(Err(_)) => {}
                 Inbox::Lopend(Ok(v)) => self.lopend = v,
                 Inbox::Lopend(Err(e)) => self.fout = Some(format!("lopende incidenten laden: {e}")),
                 Inbox::Feed(Ok(v)) => {
@@ -2495,6 +2517,16 @@ impl App {
                 ctx.request_repaint();
             });
         }
+        // Verkeer/files (`/api/verkeer`): elke 2 min verversen zolang de laag aan staat.
+        if self.verkeer_tonen && ui.input(|i| i.time) - self.verkeer_gehaald > 120.0 {
+            self.verkeer_gehaald = ui.input(|i| i.time);
+            self.haal(ui.ctx(), "/api/verkeer", Inbox::Verkeer);
+        }
+        // KNMI weerwaarschuwingen (`/api/waarschuwingen`): elke 10 min verversen zolang de laag aan staat.
+        if self.waarschuwingen_tonen && ui.input(|i| i.time) - self.waarschuwingen_gehaald > 600.0 {
+            self.waarschuwingen_gehaald = ui.input(|i| i.time);
+            self.haal(ui.ctx(), "/api/waarschuwingen", Inbox::Waarschuwingen);
+        }
         // Optionele mastenlaag pas ophalen als de gebruiker hem aanzet.
         if self.masten_tonen && !self.masten_gehaald {
             self.masten_gehaald = true;
@@ -2529,8 +2561,10 @@ impl App {
         }
         let mut map = map
             .with_plugin(Grenzen { laag: self.kaartlaag, nadruk: self.filter.regios.clone() })
+            .with_plugin(crate::lagen::WaarschuwingenLaag { lijst: if self.waarschuwingen_tonen { self.waarschuwingen_lijst.clone() } else { Vec::new() } })
             .with_plugin(crate::lagen::LuchtkwaliteitLaag { veld: if self.lucht_tonen { self.lucht_veld.clone() } else { None } })
-            .with_plugin(crate::wind::WindLaag { veld: if self.wind_tonen { self.wind_veld.clone() } else { None } });
+            .with_plugin(crate::wind::WindLaag { veld: if self.wind_tonen { self.wind_veld.clone() } else { None } })
+            .with_plugin(crate::lagen::VerkeerLaag { punten: if self.verkeer_tonen { self.verkeer_punten.clone() } else { Vec::new() } });
         if self.steunpunten_tonen {
             let mut posten: Vec<(String, Position)> = Vec::new();
             let mut gezien = std::collections::HashSet::new();
@@ -2660,6 +2694,10 @@ impl App {
                                     .on_hover_text("Open-Meteo Air Quality: PM2.5, PM10, NO₂ en European AQI");
                                 ui.checkbox(&mut self.steunpunten_tonen, RichText::new("MMT/posten").small())
                                     .on_hover_text("4 Lifeliner-bases (H) + unieke posten uit de meldingen");
+                                ui.checkbox(&mut self.verkeer_tonen, RichText::new("verkeer").small())
+                                    .on_hover_text("live files en wegwerkzaamheden (ANWB via /api/verkeer)");
+                                ui.checkbox(&mut self.waarschuwingen_tonen, RichText::new("KNMI-alerts").small())
+                                    .on_hover_text("KNMI weerwaarschuwingen (code geel/oranje/rood; vereist KNMI_API_KEY op de server)");
                                 ui.checkbox(&mut self.legenda, RichText::new("legenda").small()).on_hover_text("wat de iconen betekenen");
                             });
                             if self.masten_tonen && self.masten_gehaald && self.masten.is_empty() {
@@ -3486,6 +3524,8 @@ impl eframe::App for App {
         eframe::set_value(storage, "seamap_tonen", &self.seamap_tonen);
         eframe::set_value(storage, "lucht_tonen", &self.lucht_tonen);
         eframe::set_value(storage, "steunpunten_tonen", &self.steunpunten_tonen);
+        eframe::set_value(storage, "verkeer_tonen", &self.verkeer_tonen);
+        eframe::set_value(storage, "waarschuwingen_tonen", &self.waarschuwingen_tonen);
         eframe::set_value(storage, "wallboard_feeds", &self.wallboard_feeds);
         eframe::set_value(storage, "wallboard_ticker_sec", &self.wallboard_ticker_sec);
         eframe::set_value(storage, "streams", &self.streams);

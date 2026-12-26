@@ -214,6 +214,120 @@ impl Plugin for LuchtkwaliteitLaag {
     }
 }
 
+/// Verkeerspunt uit `/api/verkeer` (ANWB publieke feed, gecachet op de server).
+#[derive(Debug, Clone, Deserialize)]
+pub struct VerkeerPunt {
+    pub weg: String,
+    pub categorie: String,
+    #[serde(default)]
+    pub van: String,
+    #[serde(default)]
+    pub naar: String,
+    #[serde(default)]
+    pub afstand_m: u64,
+    #[serde(default)]
+    pub vertraging_s: u64,
+    #[serde(default)]
+    pub reden: String,
+    pub lat: f64,
+    pub lon: f64,
+    #[serde(default)]
+    pub tot_lat: Option<f64>,
+    #[serde(default)]
+    pub tot_lon: Option<f64>,
+}
+
+/// Verkeerslaag: files (rood/oranje lijn + stip) en wegwerkzaamheden (amber stip) met hover-tooltip.
+pub struct VerkeerLaag {
+    pub punten: Vec<VerkeerPunt>,
+}
+
+impl Plugin for VerkeerLaag {
+    fn run(self: Box<Self>, ui: &mut egui::Ui, response: &egui::Response, projector: &Projector, _memory: &MapMemory) {
+        if self.punten.is_empty() {
+            return;
+        }
+        let painter = ui.painter().with_clip_rect(response.rect);
+        let muis = response.hover_pos();
+        let mut tip: Option<String> = None;
+        for v in &self.punten {
+            let p1 = projector.project(lon_lat(v.lon, v.lat)).to_pos2();
+            if !response.rect.expand(40.0).contains(p1) {
+                continue;
+            }
+            let is_jam = v.categorie == "jams";
+            let kleur = if is_jam {
+                if v.vertraging_s >= 600 { Color32::from_rgb(220, 45, 50) } else { Color32::from_rgb(245, 130, 35) }
+            } else {
+                Color32::from_rgb(235, 185, 40)
+            };
+            if let (Some(tl), Some(to)) = (v.tot_lat, v.tot_lon) {
+                let p2 = projector.project(lon_lat(to, tl)).to_pos2();
+                painter.line_segment([p1, p2], Stroke::new(if is_jam { 4.0 } else { 2.5 }, kleur));
+            }
+            painter.circle(p1, if is_jam { 4.5 } else { 3.5 }, kleur, Stroke::new(1.0, Color32::from_black_alpha(180)));
+            if tip.is_none() && muis.is_some_and(|mu| mu.distance(p1) < 10.0) {
+                let km = v.afstand_m as f32 / 1000.0;
+                let min = (v.vertraging_s as f32 / 60.0).round() as u32;
+                let soort = if is_jam { "file" } else { "werkzaamheden" };
+                tip = Some(format!("{} ({soort}) {} → {}\n{km:.1} km · +{min} min — {}", v.weg, v.van, v.naar, v.reden));
+            }
+        }
+        if let Some(t) = tip {
+            response.clone().on_hover_text_at_pointer(t);
+        }
+    }
+}
+
+/// KNMI weerwaarschuwing uit `/api/waarschuwingen` (polygonen code geel/oranje/rood).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Waarschuwing {
+    pub kleur: String,
+    pub fenomeen: String,
+    pub gebied: String,
+    #[serde(default)]
+    pub tekst: String,
+    pub ringen: Vec<Vec<[f64; 2]>>,
+}
+
+pub struct WaarschuwingenLaag {
+    pub lijst: Vec<Waarschuwing>,
+}
+
+impl Plugin for WaarschuwingenLaag {
+    fn run(self: Box<Self>, ui: &mut egui::Ui, response: &egui::Response, projector: &Projector, _memory: &MapMemory) {
+        if self.lijst.is_empty() {
+            return;
+        }
+        let painter = ui.painter().with_clip_rect(response.rect);
+        for w in &self.lijst {
+            let (fill, rand) = match w.kleur.as_str() {
+                "red" => (Color32::from_rgba_unmultiplied(220, 40, 40, 55), Color32::from_rgba_unmultiplied(220, 40, 40, 180)),
+                "orange" => (Color32::from_rgba_unmultiplied(245, 135, 30, 50), Color32::from_rgba_unmultiplied(245, 135, 30, 175)),
+                _ => (Color32::from_rgba_unmultiplied(245, 210, 40, 45), Color32::from_rgba_unmultiplied(215, 175, 20, 165)),
+            };
+            for ring in &w.ringen {
+                let pts: Vec<egui::Pos2> = ring.iter().map(|&[lat, lon]| projector.project(lon_lat(lon, lat)).to_pos2()).collect();
+                if pts.len() >= 3 {
+                    painter.add(egui::Shape::convex_polygon(pts, fill, Stroke::new(1.5, rand)));
+                }
+            }
+        }
+        // Compacte samenvatting linksonder
+        let samenv = self
+            .lijst
+            .iter()
+            .take(3)
+            .map(|w| format!("Code {} · {} ({})", w.kleur, w.fenomeen, w.gebied))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let g = painter.layout(samenv, egui::FontId::proportional(11.0), Color32::WHITE, 340.0);
+        let pos = response.rect.left_bottom() + egui::vec2(8.0, -(g.size().y + 14.0));
+        painter.rect_filled(egui::Rect::from_min_size(pos, g.size()).expand(5.0), 5.0, Color32::from_black_alpha(185));
+        painter.galley(pos, g, Color32::WHITE);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

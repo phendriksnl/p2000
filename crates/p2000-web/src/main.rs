@@ -12,6 +12,7 @@
 mod capcodes;
 mod db;
 mod deel;
+mod extern_data;
 mod fcm;
 mod feed;
 mod geo;
@@ -94,6 +95,10 @@ struct Args {
     /// zonder bestand geeft `/api/masten` een lege lijst terug.
     #[arg(long, env = "P2000WEB_MASTEN")]
     masten_pad: Option<PathBuf>,
+
+    /// Optionele KNMI Open Data API-sleutel voor `/api/waarschuwingen` (polygonen code geel/oranje/rood).
+    #[arg(long, env = "KNMI_API_KEY", hide_env_values = true)]
+    knmi_api_key: Option<String>,
 }
 
 struct State {
@@ -105,6 +110,8 @@ struct State {
     fcm: Option<std::sync::Arc<fcm::Fcm>>,
     stats: Arc<db::StatsCache>,
     masten: Arc<Vec<serde_json::Value>>,
+    extern_cache: Arc<extern_data::ExternCache>,
+    knmi_api_key: Option<String>,
 }
 
 /// De alleen-lezen gebruiker, voor query's van bezoekers.
@@ -171,6 +178,16 @@ async fn wasm(req: HttpRequest, dir: PathBuf) -> actix_web::Result<HttpResponse>
 #[get("/masten")]
 async fn api_masten(st: web::Data<State>) -> impl Responder {
     web::Json(st.masten.as_ref().clone())
+}
+
+#[get("/verkeer")]
+async fn api_verkeer(st: web::Data<State>) -> impl Responder {
+    web::Json(extern_data::verkeer(&st.extern_cache).await)
+}
+
+#[get("/waarschuwingen")]
+async fn api_waarschuwingen(st: web::Data<State>) -> impl Responder {
+    web::Json(extern_data::waarschuwingen(&st.extern_cache, st.knmi_api_key.as_deref()).await)
 }
 
 fn laad_masten(pad: Option<&std::path::Path>) -> Vec<serde_json::Value> {
@@ -863,7 +880,19 @@ async fn main() -> Result<()> {
         });
     }
     let masten = Arc::new(laad_masten(args.masten_pad.as_deref()));
-    let state = web::Data::new(State { db, lezer, live: live_tx, helis, vapid, fcm, stats, masten });
+    let extern_cache = Arc::new(extern_data::ExternCache::default());
+    let state = web::Data::new(State {
+        db,
+        lezer,
+        live: live_tx,
+        helis,
+        vapid,
+        fcm,
+        stats,
+        masten,
+        extern_cache,
+        knmi_api_key: args.knmi_api_key.clone(),
+    });
     let static_dir = args.static_dir.clone();
     if !static_dir.join("index.html").exists() {
         warn!("geen frontend in {} (index.html ontbreekt)", static_dir.display());
@@ -874,7 +903,7 @@ async fn main() -> Result<()> {
             .app_data(state.clone())
             .wrap(middleware::Compress::default())
             // Publieke, alleen-lezen data: ook bruikbaar vanuit webpagina's op andere domeinen
-            .service(web::scope("/api").wrap(middleware::DefaultHeaders::new().add(("Access-Control-Allow-Origin", "*"))).service(api_meldingen).service(api_bundel).service(api_melding).service(api_lopend).service(api_rss).service(api_helikopters).service(api_nodes).service(api_masten).service(api_stats).service(api_live).service(api_sse).service(api_query).service(api_tabel).service(api_push_sleutel).service(api_push_aanmelden).service(api_push_afmelden).service(api_fcm_aanmelden).service(api_fcm_afmelden).service(api_fcm_test).service(api_feed).service(api_img).service(api_builder_get).service(api_builder_post))
+            .service(web::scope("/api").wrap(middleware::DefaultHeaders::new().add(("Access-Control-Allow-Origin", "*"))).service(api_meldingen).service(api_bundel).service(api_melding).service(api_lopend).service(api_rss).service(api_helikopters).service(api_nodes).service(api_masten).service(api_verkeer).service(api_waarschuwingen).service(api_stats).service(api_live).service(api_sse).service(api_query).service(api_tabel).service(api_push_sleutel).service(api_push_aanmelden).service(api_push_afmelden).service(api_fcm_aanmelden).service(api_fcm_afmelden).service(api_fcm_test).service(api_feed).service(api_img).service(api_builder_get).service(api_builder_post))
             // Deelbare pagina's met OpenGraph-preview (vóór de statische bestanden)
             .service(deel_melding_kaart)
             .service(deel_incident_kaart)
