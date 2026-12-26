@@ -154,25 +154,32 @@ fn fout(e: anyhow::Error) -> actix_web::Error {
     actix_web::error::ErrorInternalServerError(e.to_string())
 }
 
-/// De frontend-wasm, vooraf met brotli gecomprimeerd door `scripts/build-web.sh` (2,7 MB in plaats van 9-12 MB, en
-/// geen compressie per aanvraag). Zonder `br` in Accept-Encoding of zonder `.br`-bestand het bestand zelf.
-async fn wasm(req: HttpRequest, dir: PathBuf) -> actix_web::Result<HttpResponse> {
+/// Statisch bestand (`.wasm` of `.js`) vooraf met brotli gecomprimeerd door `scripts/build-web.sh`.
+async fn statisch_br(req: HttpRequest, dir: PathBuf, naam: &str, mime: &str) -> actix_web::Result<HttpResponse> {
     use actix_web::http::header::{self, ContentEncoding, HeaderValue};
     let wil_br = req
         .headers()
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.split(',').any(|e| e.split(';').next().map(str::trim) == Some("br")));
-    let br = dir.join("p2000-ui_bg.wasm.br");
+    let br = dir.join(format!("{naam}.br"));
     let f = if wil_br && br.exists() {
         actix_files::NamedFile::open_async(&br).await?.set_content_encoding(ContentEncoding::Brotli)
     } else {
-        actix_files::NamedFile::open_async(dir.join("p2000-ui_bg.wasm")).await?
+        actix_files::NamedFile::open_async(dir.join(naam)).await?
     };
-    let mut res = f.set_content_type("application/wasm".parse().expect("mime")).into_response(&req);
+    let mut res = f.set_content_type(mime.parse().expect("mime")).into_response(&req);
     res.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=300"));
     Ok(res)
+}
+
+async fn wasm(req: HttpRequest, dir: PathBuf) -> actix_web::Result<HttpResponse> {
+    statisch_br(req, dir, "p2000-ui_bg.wasm", "application/wasm").await
+}
+
+async fn ui_js(req: HttpRequest, dir: PathBuf) -> actix_web::Result<HttpResponse> {
+    statisch_br(req, dir, "p2000-ui.js", "application/javascript; charset=utf-8").await
 }
 
 #[get("/masten")]
@@ -912,6 +919,10 @@ async fn main() -> Result<()> {
             .route("/p2000-ui_bg.wasm", web::get().to({
                 let d = static_dir.clone();
                 move |req: HttpRequest| wasm(req, d.clone())
+            }))
+            .route("/p2000-ui.js", web::get().to({
+                let d = static_dir.clone();
+                move |req: HttpRequest| ui_js(req, d.clone())
             }))
             .service(actix_files::Files::new("/", &static_dir).index_file("index.html"))
     })

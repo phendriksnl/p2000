@@ -21,8 +21,9 @@ else
 fi
 if command -v brotli >/dev/null; then
   brotli -q 11 -f -o "$W.br" "$W"
+  brotli -q 11 -f -o "dist/web/p2000-ui.js.br" "dist/web/p2000-ui.js"
 else
-  echo "let op: geen brotli, geen vooraf gecomprimeerde wasm" >&2
+  echo "let op: geen brotli, geen vooraf gecomprimeerde wasm/js" >&2
 fi
 cp crates/p2000-ui/web/index.html crates/p2000-ui/web/manifest.json crates/p2000-ui/web/sw.js \
    crates/p2000-ui/web/icon.svg crates/p2000-ui/web/icon-192.png crates/p2000-ui/web/icon-512.png \

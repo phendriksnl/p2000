@@ -192,8 +192,10 @@ impl Plugin for WindLaag {
             }
         }
 
-        // 2. Scherm-vullend stroomlijnenraster (werkt zowel uitgezoomd op heel NL als diep ingezoomd op een straat!)
-        let stap_px = 54.0;
+        // 2. Scherm-vullend stroomlijnenraster: op smalle (telefoon)schermen grover en korter voor lagere CPU/accubelasting.
+        let smal = rect.width() < 640.0;
+        let stap_px = if smal { 76.0 } else { 54.0 };
+        let stappen = if smal { 4 } else { 6 };
         let cols = (rect.width() / stap_px).ceil() as i32;
         let rows = (rect.height() / stap_px).ceil() as i32;
         for row in 0..=rows {
@@ -211,13 +213,13 @@ impl Plugin for WindLaag {
                 }
                 let k = kleur(wp.kmh);
                 let lijn_kleur = Color32::from_rgba_unmultiplied(k.r(), k.g(), k.b(), 190);
-                // Korte gebogen stroomlijn (6 stapjes) in de schermruimte
+                // Korte gebogen stroomlijn in de schermruimte
                 let lengte_per_stap = (2.8 + wp.kmh * 0.085).clamp(3.0, 9.0);
-                let mut punten = Vec::with_capacity(7);
+                let mut punten = Vec::with_capacity(stappen + 1);
                 let mut cur = start;
                 punten.push(cur);
                 let mut laatste_dir = egui::vec2(1.0, 0.0);
-                for _ in 0..6 {
+                for _ in 0..stappen {
                     let gp = projector.unproject(cur.to_vec2());
                     let Some(w) = veld.op(gp.y(), gp.x()) else { break };
                     let (u, v) = w.uv();
