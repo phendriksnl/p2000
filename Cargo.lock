@@ -2092,6 +2092,7 @@ version = "0.1.0"
 dependencies = [
  "flex",
  "flex-dsp",
+ "flex-ml",
  "p2000-model",
  "serde_json",
  "zenoh",
@@ -2103,6 +2104,10 @@ version = "0.1.0"
 dependencies = [
  "flex",
 ]
+
+[[package]]
+name = "flex-ml"
+version = "0.1.0"
 
 [[package]]
 name = "float-cmp"

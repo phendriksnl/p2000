@@ -1,6 +1,6 @@
 // Service worker voor de P2000-PWA: push-notificaties, klikken op een notificatie, en een lichte
 // offline-cache van de appshell (network-first, zodat een nieuwe versie altijd binnenkomt zolang je online bent).
-const CACHE = 'p2000-v2';
+const CACHE = 'p2000-v3';
 const SHELL = ['/', '/app/', '/app/index.html', '/manifest.json', '/icon-192.png', '/p2000-ui.js', '/p2000-ui_bg.wasm'];
 
 self.addEventListener('install', (e) => {

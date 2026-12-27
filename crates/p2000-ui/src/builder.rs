@@ -178,14 +178,27 @@ impl Builder {
     pub fn ui(&mut self, ui: &mut egui::Ui, basis: &str, tx: &Sender<Inbox>) -> Option<String> {
         let mut naar_query = None;
         let mut uitvoeren = std::mem::take(&mut self.direct);
+        let p = crate::stijl::Palet::van(ui);
+        let verouderd = self.uitkomst_van.as_ref().is_some_and(|v| v != &self.vraag);
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(!self.bezig, egui::Button::new("▶ Uitvoeren")).on_hover_text("Ctrl+Enter").clicked() {
+            if ui
+                .add_enabled(
+                    !self.bezig,
+                    egui::Button::new(RichText::new("▶ Uitvoeren").strong().color(p.accent))
+                        .fill(p.accent_bg)
+                        .stroke(egui::Stroke::new(1.0, p.accent)),
+                )
+                .on_hover_text("Ctrl+Enter")
+                .clicked()
+            {
                 uitvoeren = true;
             }
             if self.bezig {
                 ui.spinner();
+            } else if verouderd {
+                crate::stijl::badge(ui, "gewijzigd", p.geel, p.vlak2);
             }
-            ui.menu_button("Voorbeelden", |ui| {
+            ui.menu_button("Alle voorbeelden ⏷", |ui| {
                 for (naam, j) in VOORBEELDEN {
                     if ui.button(*naam).clicked() {
                         if let Ok(v) = serde_json::from_str(j) {
@@ -219,7 +232,7 @@ impl Builder {
                     self.opgeslagen.remove(i);
                 }
             });
-            ui.add(egui::TextEdit::singleline(&mut self.naam).hint_text("naam…").desired_width(140.0));
+            ui.add(egui::TextEdit::singleline(&mut self.naam).hint_text("naam…").desired_width(130.0));
             if ui.add_enabled(!self.naam.trim().is_empty(), egui::Button::new("💾 Opslaan")).on_hover_text("in deze browser").clicked() {
                 let naam = self.naam.trim().to_string();
                 self.opgeslagen.retain(|(n, _)| *n != naam);
@@ -230,6 +243,32 @@ impl Builder {
                 self.naam.clear();
             }
         });
+        // Directe 1-klik snelvoorbeelden zodat je meteen ziet wat de Query Builder kan.
+        ui.add_space(3.0);
+        egui::ScrollArea::horizontal()
+            .id_salt("builder_snel")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Snelstart:").small().color(p.zacht));
+                    for &(idx, kort) in &[(1usize, "Per discipline (24u)"), (3, "Top gemeenten P1"), (4, "Reanimaties"), (2, "Drukste uren"), (6, "Per regio (7d)")] {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(kort).small().color(p.tekst))
+                                    .fill(p.vlak)
+                                    .stroke(egui::Stroke::new(1.0, p.rand))
+                                    .corner_radius(12.0),
+                            )
+                            .clicked()
+                        {
+                            if let Ok(v) = serde_json::from_str(VOORBEELDEN[idx].1) {
+                                self.laad(v);
+                                uitvoeren = true;
+                            }
+                        }
+                    }
+                });
+            });
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
             uitvoeren = true;
         }
@@ -268,7 +307,11 @@ impl Builder {
                     ui.colored_label(ui.visuals().error_fg_color, format!("⚠ {e}"));
                 }
                 Ok(_) => {
-                    ui.label(RichText::new("✓ Geldige query").small().color(p.groen));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        crate::app::stip(ui, p.groen);
+                        ui.label(RichText::new("Geldige query").small().color(p.groen));
+                    });
                     if uitvoeren && !self.bezig {
                         self.uitvoeren(basis, tx, ui.ctx());
                     }
@@ -654,10 +697,11 @@ fn regel_ui(ui: &mut egui::Ui, r: &mut BRegel, id: usize) {
                 (_, Op::In | Op::NietIn) => "komma-gescheiden",
                 _ => "",
             };
-            let breed = if veld.soort == Soort::Zoek { 320.0 } else { 160.0 };
+            let max_b: f32 = if veld.soort == Soort::Zoek { 320.0 } else { 160.0 };
+            let breed = max_b.min((ui.available_width() - 42.0).max(110.0));
             ui.add(egui::TextEdit::singleline(&mut r.tekst).hint_text(hint).desired_width(breed));
             if !veld.keuzes.is_empty() {
-                ui.menu_button("▾", |ui| {
+                ui.menu_button("⏷", |ui| {
                     for k in veld.keuzes {
                         if ui.button(*k).clicked() {
                             if matches!(r.op, Op::In | Op::NietIn) && !r.tekst.trim().is_empty() {
@@ -671,7 +715,7 @@ fn regel_ui(ui: &mut egui::Ui, r: &mut BRegel, id: usize) {
                 });
             }
             if veld.naam == "incident" {
-                ui.menu_button("▾", |ui| {
+                ui.menu_button("⏷", |ui| {
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                         for (code, naam) in p2000_model::incident::soorten() {
                             if ui.button(format!("{naam} ({code})")).clicked() {
@@ -687,7 +731,7 @@ fn regel_ui(ui: &mut egui::Ui, r: &mut BRegel, id: usize) {
                 });
             }
             if veld.naam == "regio" {
-                ui.menu_button("▾", |ui| {
+                ui.menu_button("⏷", |ui| {
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                         for (nr, naam) in p2000_model::regio::alle() {
                             if ui.button(format!("{nr} — {naam}")).clicked() {

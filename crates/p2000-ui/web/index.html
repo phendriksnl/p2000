@@ -2,64 +2,140 @@
 <html lang="nl">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#1b1b1b">
+  <meta name="theme-color" content="#0c1222">
   <title>P2000 live</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="alternate" type="application/rss+xml" title="P2000 live" href="/api/rss">
   <style>
-    /* Kleuren per thema. De app zet data-thema="licht|donker" op <html> zodra je in de app kiest;
+    /* Omnia-palet per thema. De app zet data-thema="licht|donker" op <html> zodra je in de app kiest;
        zonder keuze volgt het de systeeminstelling (zoals de app zelf). */
-    :root { --bg: #1b1b1b; --tekst: #ddd; --paneel: #242424; --paneel-tekst: #e6e6e6; --rand: #3a3a3a;
-      --label: #bbb; --mut: #999; --link: #7fb0ff; --uit: #6a2b2b; --schaduw: rgba(0,0,0,.6); }
-    @media (prefers-color-scheme: light) {
-      :root:not([data-thema="donker"]) { --bg: #f6f6f6; --tekst: #1a1a1a; --paneel: #fff; --paneel-tekst: #1a1a1a;
-        --rand: #ccc; --label: #444; --mut: #555; --link: #0b5ad9; --uit: #b3261e; --schaduw: rgba(0,0,0,.2); }
+    :root {
+      --bg: #0c1222; --chrome: #121a2e; --paneel: #151e35; --vlak2: #1d2845;
+      --tekst: #eceff6; --paneel-tekst: #eceff6; --rand: rgba(255,255,255,.12);
+      --label: #c5cde0; --mut: #9ea8c2; --accent: #f5b84a; --accent-tekst: #1a1204;
+      --link: #f5b84a; --uit: #c93246; --schaduw: rgba(0,0,0,.55);
     }
-    :root[data-thema="licht"] { --bg: #f6f6f6; --tekst: #1a1a1a; --paneel: #fff; --paneel-tekst: #1a1a1a;
-      --rand: #ccc; --label: #444; --mut: #555; --link: #0b5ad9; --uit: #b3261e; --schaduw: rgba(0,0,0,.2); }
-    html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--tekst); font-family: system-ui, sans-serif; }
-    canvas#p2000 { position: absolute; inset: 0; width: 100%; height: 100%; outline: none; }
-    #laden { position: absolute; inset: 0; display: grid; place-items: center; }
-    /* Meldingen-knop en paneel, boven het canvas */
-    #belknop { position: fixed; right: 14px; bottom: 14px; z-index: 20; width: 48px; height: 48px; border-radius: 50%;
-      border: none; background: #2b6cff; color: #fff; font-size: 22px; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.5); }
-    #belknop.aan { background: #d83a2e; }
-    #paneel { position: fixed; right: 14px; bottom: 72px; z-index: 20; width: 300px; max-width: calc(100vw - 28px);
-      background: var(--paneel); color: var(--paneel-tekst); border: 1px solid var(--rand); border-radius: 12px; padding: 14px; display: none;
-      box-shadow: 0 6px 24px var(--schaduw); font-size: 14px; }
+    @media (prefers-color-scheme: light) {
+      :root:not([data-thema="donker"]) {
+        --bg: #f6f3ec; --chrome: #efebe2; --paneel: #ffffff; --vlak2: #e9e4d9;
+        --tekst: #1b1e26; --paneel-tekst: #1b1e26; --rand: rgba(40,30,10,.15);
+        --label: #454a54; --mut: #5f626c; --accent: #b86b00; --accent-tekst: #ffffff;
+        --link: #b86b00; --uit: #c93246; --schaduw: rgba(40,30,10,.18);
+      }
+    }
+    :root[data-thema="licht"] {
+      --bg: #f6f3ec; --chrome: #efebe2; --paneel: #ffffff; --vlak2: #e9e4d9;
+      --tekst: #1b1e26; --paneel-tekst: #1b1e26; --rand: rgba(40,30,10,.15);
+      --label: #454a54; --mut: #5f626c; --accent: #b86b00; --accent-tekst: #ffffff;
+      --link: #b86b00; --uit: #c93246; --schaduw: rgba(40,30,10,.18);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; width: 100%; height: 100%; height: 100dvh; overflow: hidden;
+      background: var(--bg); color: var(--tekst); font-family: system-ui, -apple-system, sans-serif;
+    }
+    canvas#p2000 {
+      position: fixed; top: 0; left: 0; right: 0;
+      bottom: env(safe-area-inset-bottom, 0px);
+      width: 100%; height: calc(100% - env(safe-area-inset-bottom, 0px));
+      outline: none;
+    }
+    #laden {
+      position: fixed; inset: 0; display: grid; place-items: center;
+      background: var(--bg); z-index: 30;
+    }
+    .laad-kaart {
+      display: flex; flex-direction: column; align-items: center; gap: 12px;
+      padding: 24px 32px; border-radius: 14px; background: var(--paneel);
+      border: 1px solid var(--rand); box-shadow: 0 10px 32px var(--schaduw);
+    }
+    .laad-kaart img { width: 42px; height: 42px; }
+    .laad-kaart p { margin: 0; font-size: 14px; color: var(--mut); }
+    .spinner {
+      width: 22px; height: 22px; border-radius: 50%;
+      border: 2.5px solid var(--rand); border-top-color: var(--accent);
+      animation: draai .8s linear infinite;
+    }
+    @keyframes draai { to { transform: rotate(360deg); } }
+
+    /* Web Push-paneel: geopend via de 🔔-knop in de app-kopbalk (geen zwevende bol meer over kaart/onderbalk). */
+    #paneel-dek {
+      position: fixed; inset: 0; z-index: 24; display: none;
+      background: rgba(0, 0, 0, 0.48);
+    }
+    #paneel-dek.open { display: block; }
+    #paneel {
+      position: fixed; right: 14px; top: 52px; z-index: 25;
+      width: 340px; max-width: calc(100vw - 24px); max-height: calc(100dvh - 72px);
+      overflow-y: auto;
+      background: var(--paneel); color: var(--paneel-tekst);
+      border: 1px solid var(--rand); border-radius: 14px; padding: 14px 16px;
+      display: none; box-shadow: 0 12px 36px var(--schaduw); font-size: 14px;
+    }
     #paneel.open { display: block; }
-    #paneel h3 { margin: 0 0 8px; font-size: 16px; }
-    #paneel label { display: block; margin: 8px 0 3px; color: var(--label); }
-    #paneel select, #paneel .disc { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--paneel-tekst);
-      border: 1px solid var(--rand); border-radius: 7px; padding: 7px; font-size: 14px; }
-    #paneel .disc { display: flex; gap: 10px; flex-wrap: wrap; }
-    #paneel .disc span { white-space: nowrap; }
-    #paneel .knop { width: 100%; margin-top: 12px; padding: 10px; border: none; border-radius: 8px; background: #2b6cff;
-      color: #fff; font-weight: 600; font-size: 15px; cursor: pointer; }
-    #paneel .knop.uit { background: var(--uit); }
-    #paneel .mut { color: var(--mut); font-size: 12px; margin-top: 8px; }
+    @media (max-width: 639px) {
+      #paneel-dek { top: 44px; bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+      #paneel {
+        top: auto; left: 8px; right: 8px;
+        bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+        width: auto; max-width: none;
+        max-height: calc(100dvh - 130px - env(safe-area-inset-bottom, 0px));
+      }
+    }
+    .paneel-kop {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; padding-bottom: 10px; margin-bottom: 8px; border-bottom: 1px solid var(--rand);
+    }
+    .paneel-kop h3 { margin: 0; font-size: 16px; font-weight: 700; }
+    .sluit-knop {
+      background: var(--vlak2); color: var(--paneel-tekst); border: 1px solid var(--rand);
+      border-radius: 8px; padding: 5px 12px; font-size: 13px; cursor: pointer;
+    }
+    #paneel label { display: block; margin: 10px 0 4px; color: var(--label); font-size: 13px; font-weight: 600; }
+    #paneel select, #paneel input[type="text"], #paneel .disc {
+      width: 100%; background: var(--bg); color: var(--paneel-tekst);
+      border: 1px solid var(--rand); border-radius: 8px; padding: 8px 10px; font-size: 14px;
+    }
+    #paneel .disc { display: flex; gap: 12px; flex-wrap: wrap; }
+    #paneel .disc span { white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+    #paneel .knop {
+      width: 100%; margin-top: 14px; padding: 11px; border: none; border-radius: 9px;
+      background: var(--accent); color: var(--accent-tekst);
+      font-weight: 700; font-size: 15px; cursor: pointer;
+    }
+    #paneel .knop.uit { background: var(--uit); color: #fff; }
+    #paneel .mut { color: var(--mut); font-size: 12.5px; margin-top: 8px; line-height: 1.4; }
     #paneel a { color: var(--link); }
   </style>
 </head>
 <body>
   <canvas id="p2000"></canvas>
-  <div id="laden"><p>P2000 laden…</p></div>
+  <div id="laden">
+    <div class="laad-kaart">
+      <img src="/icon.svg" alt="">
+      <div class="spinner" aria-hidden="true"></div>
+      <p>P2000 laden…</p>
+    </div>
+  </div>
 
-  <button id="belknop" title="Meldingen op je telefoon" aria-label="Meldingen">🔔</button>
+  <div id="paneel-dek" aria-hidden="true"></div>
   <div id="paneel" role="dialog" aria-label="Pushmeldingen">
-    <h3>📟 Meldingen op je telefoon</h3>
+    <div class="paneel-kop">
+      <h3>🔔 Pushmeldingen</h3>
+      <button type="button" class="sluit-knop" id="sluitpush">Sluiten</button>
+    </div>
     <div id="pushinhoud">
       <label for="regio">Gebied</label>
       <select id="regio"></select>
       <label>Disciplines</label>
       <div class="disc">
-        <span><input type="checkbox" id="d-brandweer" checked> 🚒 Brandweer</span>
-        <span><input type="checkbox" id="d-ambulance" checked> 🚑 Ambulance</span>
-        <span><input type="checkbox" id="d-politie" checked> 🚓 Politie</span>
+        <span><input type="checkbox" id="d-brandweer" checked> Brandweer</span>
+        <span><input type="checkbox" id="d-ambulance" checked> Ambulance</span>
+        <span><input type="checkbox" id="d-politie" checked> Politie</span>
       </div>
       <label for="prio">Vanaf prioriteit</label>
       <select id="prio">
@@ -69,13 +145,13 @@
       </select>
       <label for="zoektekst">Bevat tekst</label>
       <input type="text" id="zoektekst" placeholder="bijv. amstelveen (leeg = alles)" autocapitalize="off" autocomplete="off">
-      <label style="display:flex;align-items:center;gap:.4em;margin-top:.4em"><input type="checkbox" id="opschaling" checked> ⚠ Altijd bij grote inzet</label>
+      <label style="display:flex;align-items:center;gap:.5em;margin-top:10px;font-weight:500"><input type="checkbox" id="opschaling" checked> Altijd bij grote inzet</label>
       <label for="capcodes">Volg eenheden (capcodes)</label>
       <input type="text" id="capcodes" placeholder="bijv. 120101, 302231 (leeg = uit)" autocapitalize="off" autocomplete="off">
       <button class="knop" id="aanmeldknop">Inschakelen</button>
       <div class="mut" id="pushstatus"></div>
     </div>
-    <div class="mut">📱 Android? Installeer de <a href="/android.html">P2000-app</a>.</div>
+    <div class="mut">Android? Installeer de <a href="/android.html">native P2000-app</a>.</div>
   </div>
 
   <script type="module">
@@ -143,7 +219,7 @@
       c.style.width = w + "px";
       c.style.height = h + "px";
       c.style.display = "block";
-      if (c.dataset.url === url) return; // zelfde stream: alleen herpositioneren
+      if (c.dataset.url === url) return;
       c.dataset.url = url;
       c.innerHTML = "";
       if (url.includes(".m3u8")) {
@@ -220,15 +296,14 @@
       "Brabant-Zuidoost","Noord- en Midden-Limburg","Zuid-Limburg","Flevoland"
     ];
     const $ = (id) => document.getElementById(id);
-    const belknop = $("belknop"), paneel = $("paneel"), status = $("pushstatus"), aanmeldknop = $("aanmeldknop");
+    const paneel = $("paneel"), dek = $("paneel-dek"), status = $("pushstatus"), aanmeldknop = $("aanmeldknop");
     const steun = "serviceWorker" in navigator && "PushManager" in window && window.isSecureContext;
+    let pushActief = false;
 
-    // Gebiedskeuze vullen
     const sel = $("regio");
     sel.add(new Option("Heel Nederland", "0"));
     REGIOS.forEach((n, i) => sel.add(new Option(n, String(i + 1))));
 
-    // Bewaarde voorkeuren
     let voork = {};
     try { voork = JSON.parse(localStorage.getItem("p2000push") || "{}"); } catch (_) {}
     if (voork.regio != null) sel.value = String(voork.regio);
@@ -259,14 +334,19 @@
     const bytesNaarB64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
     async function huidigeSub() {
+      if (!steun) return null;
       const reg = await navigator.serviceWorker.ready;
       return reg.pushManager.getSubscription();
     }
     function toon(aan, tekst) {
-      belknop.classList.toggle("aan", aan);
+      pushActief = !!aan;
       aanmeldknop.textContent = aan ? "Uitschakelen" : "Inschakelen";
       aanmeldknop.classList.toggle("uit", aan);
-      status.innerHTML = tekst || (aan ? "Ingeschakeld. Wijzig hierboven en klik om te updaten." : "");
+      status.textContent = tekst || (aan ? "Ingeschakeld. Wijzigingen hierboven worden direct opgeslagen." : "");
+    }
+    function sluitPaneel() {
+      paneel.classList.remove("open");
+      dek.classList.remove("open");
     }
 
     async function verstuurAanmelding(sub, filter) {
@@ -289,7 +369,7 @@
       const filter = leesFilter();
       await verstuurAanmelding(sub, filter);
       bewaar(filter);
-      toon(true, "✓ Ingeschakeld. Wijzig hierboven en klik om te updaten.");
+      toon(true, "Ingeschakeld. Wijzigingen worden direct opgeslagen.");
     }
 
     async function uitschakelen() {
@@ -302,36 +382,41 @@
       toon(false, "Uitgeschakeld.");
     }
 
-    belknop.addEventListener("click", async () => {
-      paneel.classList.toggle("open");
-      if (paneel.classList.contains("open")) {
+    // Koppeling met de 🔔-knop in de egui-kopbalk (desktop én mobiel)
+    window.p2000TogglePush = async function () {
+      const open = !paneel.classList.contains("open");
+      paneel.classList.toggle("open", open);
+      dek.classList.toggle("open", open);
+      if (open) {
         if (!steun) { status.textContent = "Deze browser ondersteunt geen pushmeldingen (of geen https)."; aanmeldknop.disabled = true; return; }
         const sub = await huidigeSub();
         toon(!!sub);
       }
-    });
+    };
+    window.p2000SluitPush = sluitPaneel;
+    window.p2000PushActief = function () { return pushActief; };
+    window.p2000PushOpen = function () { return paneel.classList.contains("open"); };
+
+    $("sluitpush").addEventListener("click", sluitPaneel);
+    dek.addEventListener("click", sluitPaneel);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") sluitPaneel(); });
+    if (steun) { huidigeSub().then((s) => { pushActief = !!s; }).catch(() => {}); }
 
     aanmeldknop.addEventListener("click", async () => {
       aanmeldknop.disabled = true;
       try {
         const sub = await huidigeSub();
-        if (sub) {
-          // Al ingeschakeld: of updaten (filter gewijzigd) of uitschakelen? -> uitschakelen via de knop, updaten gebeurt bij wijziging
-          await uitschakelen();
-        } else {
-          await inschakelen();
-        }
+        if (sub) { await uitschakelen(); } else { await inschakelen(); }
       } catch (e) { status.textContent = "Mislukt: " + e.message; }
       aanmeldknop.disabled = false;
     });
 
-    // Filter live bijwerken als je al bent ingeschakeld
     ["regio","prio","d-brandweer","d-ambulance","d-politie","zoektekst","opschaling","capcodes"].forEach((id) => {
       $(id).addEventListener("change", async () => {
         const sub = await huidigeSub();
         const filter = leesFilter();
         bewaar(filter);
-        if (sub) { try { await verstuurAanmelding(sub, filter); status.textContent = "✓ Voorkeuren bijgewerkt."; } catch (e) { status.textContent = "Bijwerken mislukt: " + e.message; } }
+        if (sub) { try { await verstuurAanmelding(sub, filter); status.textContent = "Voorkeuren bijgewerkt."; } catch (e) { status.textContent = "Bijwerken mislukt: " + e.message; } }
       });
     });
   })();

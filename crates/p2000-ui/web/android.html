@@ -4,62 +4,76 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0c1222">
   <title>P2000 live · Android-app</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <style>
-    :root { --bg: #1b1b1b; --tekst: #e6e6e6; --paneel: #242424; --rand: #3a3a3a; --mut: #aaa; --link: #7fb0ff; }
-    @media (prefers-color-scheme: light) {
-      :root { --bg: #f6f6f6; --tekst: #1a1a1a; --paneel: #fff; --rand: #ccc; --mut: #555; --link: #0b5ad9; }
+    :root {
+      --bg: #0c1222; --tekst: #eceff6; --paneel: #151e35; --rand: rgba(255,255,255,.12);
+      --mut: #9ea8c2; --goud: #f5b84a; --goud2: #fcd34d; --link: #f5b84a;
     }
-    body { margin: 0; background: var(--bg); color: var(--tekst); font: 18px/1.5 system-ui, sans-serif; }
-    main { max-width: 640px; margin: 0 auto; padding: 24px 18px 48px; }
-    h1 { font-size: 1.6em; margin: 0 0 4px; display: flex; align-items: center; gap: 12px; }
-    h1 img { width: 48px; height: 48px; }
-    h2 { font-size: 1.2em; margin: 28px 0 8px; }
-    .knop { display: block; text-align: center; margin: 20px 0 8px; padding: 18px; border-radius: 12px;
-      background: #2b6cff; color: #fff; font-weight: 700; font-size: 1.2em; text-decoration: none; }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f6f3ec; --tekst: #1b1e26; --paneel: #ffffff; --rand: rgba(40,30,10,.14);
+        --mut: #5f626c; --goud: #b86b00; --goud2: #d97706; --link: #b86b00;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--bg); color: var(--tekst);
+      font: 17px/1.55 system-ui, -apple-system, sans-serif;
+    }
+    main { max-width: 640px; margin: 0 auto; padding: 24px 18px 56px; }
+    .terug { display: inline-block; margin-bottom: 14px; font-size: 14px; color: var(--mut); text-decoration: none; }
+    .terug:hover { color: var(--tekst); }
+    h1 { font-size: 1.55em; margin: 0 0 6px; display: flex; align-items: center; gap: 12px; }
+    h1 img { width: 44px; height: 44px; border-radius: 10px; }
+    h2 { font-size: 1.15em; margin: 28px 0 8px; }
+    .knop {
+      display: block; text-align: center; margin: 20px 0 8px; padding: 16px; border-radius: 12px;
+      background: var(--goud); color: #1a1204; font-weight: 700; font-size: 1.1em; text-decoration: none;
+      box-shadow: 0 8px 24px rgba(245, 184, 74, 0.22);
+    }
+    .knop:hover { background: var(--goud2); }
     .mut { color: var(--mut); font-size: .85em; }
-    ol li { margin: 10px 0; }
-    .kader { background: var(--paneel); border: 1px solid var(--rand); border-radius: 12px; padding: 4px 16px; }
+    ol li, ul li { margin: 10px 0; }
+    .kader { background: var(--paneel); border: 1px solid var(--rand); border-radius: 14px; padding: 6px 18px; }
     a { color: var(--link); }
-    code { font-size: .8em; word-break: break-all; }
   </style>
 </head>
 <body>
 <main>
+  <a class="terug" href="/app/">← Terug naar P2000 live</a>
   <h1><img src="/icon-192.png" alt=""> P2000 live voor Android</h1>
-  <p>De app toont dezelfde meldingen als <a href="/">p2000.barfu.nl</a> en geeft een melding op je telefoon,
-    ook als de app dicht is.</p>
+  <p>De native Android-app toont dezelfde meldingen en kaart als <a href="/app/">p2000.barfu.nl</a>, met een eigen
+    mobiele navigatiebalk en pushmeldingen op je telefoon — ook als de app dicht is.</p>
 
   <a class="knop" href="/android/p2000.apk" download>⬇ Download de app (APK)</a>
-  <p class="mut">Ongeveer 14 MB. Alleen voor Android (7.0 of nieuwer). Op een iPhone gebruik je gewoon de website.</p>
+  <p class="mut">Ongeveer 12,5 MB · Android 7.0 of nieuwer. Op iPhone of desktop gebruik je gewoon de <a href="/app/">webapp</a>.</p>
 
-  <h2>Installeren in vier stappen</h2>
+  <h2>Installeren in drie stappen</h2>
   <div class="kader">
     <ol>
-      <li>Tik hierboven op <b>Download de app</b>. Krijg je de vraag of je het bestand wilt houden of downloaden,
-        kies dan <b>Downloaden</b>.</li>
-      <li>Open het gedownloade bestand <b>p2000.apk</b> (via de melding bovenin, of via de app
-        <i>Bestanden</i> → <i>Downloads</i>).</li>
-      <li>Zegt de telefoon dat installeren uit deze bron niet mag? Tik op <b>Instellingen</b>, zet
+      <li>Tik hierboven op <b>Download de app</b> en open daarna het gedownloade bestand <b>p2000.apk</b>.</li>
+      <li>Vraagt Android toestemming om uit deze browser te installeren? Tik op <b>Instellingen</b>, zet
         <b>Toestaan van deze bron</b> aan en ga terug.</li>
-      <li>Tik op <b>Installeren</b>. Waarschuwt Google Play Protect, kies dan <b>Toch installeren</b>.
-        De app komt niet uit de Play Store; daarom vraagt de telefoon dit.</li>
+      <li>Tik op <b>Installeren</b> en open daarna <b>P2000</b>.</li>
     </ol>
   </div>
 
   <h2>Na het installeren</h2>
   <ul>
-    <li>Open <b>P2000</b> en sta <b>meldingen</b> toe als de telefoon daarom vraagt.</li>
-    <li>Kies in de app welk gebied en welke diensten je wilt volgen.</li>
+    <li>Sta <b>meldingen</b> toe als Android daarom vraagt.</li>
+    <li>Tik op de bel bovenin om je gebied, disciplines, prioriteit of capcodes voor pushmeldingen te kiezen.</li>
     <li>Komen er geen meldingen binnen als de app dicht is? Zet bij de app-instellingen de
-      <b>batterijbesparing</b> voor P2000 uit (op Xiaomi, Samsung en Huawei vaak nodig).</li>
+      <b>batterijbesparing</b> voor P2000 uit (op Xiaomi, Samsung en Huawei vaak nodig) en controleer dat een
+      DNS-blokkering <code>firebaseinstallations.googleapis.com</code> toelaat.</li>
   </ul>
 
   <h2>Een nieuwe versie</h2>
-  <p>Download en installeer de app op dezelfde manier opnieuw. Je instellingen blijven bewaard.</p>
+  <p>Download en installeer de APK op dezelfde manier opnieuw; je filters en instellingen blijven bewaard.</p>
 
-  <p class="mut">Controlegetal (SHA-256) van het bestand: <a href="/android/p2000.apk.sha256">p2000.apk.sha256</a></p>
+  <p class="mut">Controlegetal (SHA-256): <a href="/android/p2000.apk.sha256">p2000.apk.sha256</a></p>
 </main>
 </body>
 </html>

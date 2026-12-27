@@ -243,6 +243,36 @@ pub fn kpi_kaart(ui: &mut egui::Ui, label: &str, waarde: &str, kleur: Color32, s
         });
 }
 
+/// Responsieve rij KPI-kaarten: op smalle schermen in 2 kolommen (zonder afkappen), op brede schermen naast elkaar.
+pub fn kpi_rij(ui: &mut egui::Ui, id: &str, kaarten: &[(&str, String, Color32, Option<String>)]) {
+    let breedte = ui.available_width();
+    let kolommen = if breedte < 460.0 { 2 } else { kaarten.len().max(1) };
+    let kaart_b = ((breedte - (kolommen.saturating_sub(1) as f32) * 8.0) / kolommen as f32).max(116.0);
+    let p = Palet::van(ui);
+    egui::Grid::new(id).num_columns(kolommen).spacing([8.0, 8.0]).show(ui, |ui| {
+        for (i, (label, waarde, kleur, sub)) in kaarten.iter().enumerate() {
+            egui::Frame::new()
+                .fill(p.vlak)
+                .stroke(Stroke::new(1.0, p.rand))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width((kaart_b - 22.0).max(96.0));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(label.to_uppercase()).size(10.0).strong().color(p.zacht));
+                        ui.label(RichText::new(waarde).size(20.0).strong().color(*kleur));
+                        if let Some(s) = sub {
+                            ui.label(RichText::new(s).size(10.5).color(p.zacht));
+                        }
+                    });
+                });
+            if (i + 1) % kolommen == 0 {
+                ui.end_row();
+            }
+        }
+    });
+}
+
 /// Rustige lege staat als een filter of overzicht niets oplevert.
 pub fn lege_staat(ui: &mut egui::Ui, titel: &str, uitleg: &str) {
     let p = Palet::van(ui);
@@ -275,6 +305,76 @@ impl Toast {
     }
 }
 
+/// Strakke mobiele modal-sheet met gedimde achtergrond, afgeronde bovenkant en sluitknop.
+/// Tikt op de achtergrond of op `Sluiten` → zet `*open = false`.
+pub fn mobiel_sheet(
+    ctx: &egui::Context,
+    id: &str,
+    titel: &str,
+    open: &mut bool,
+    top_min: f32,
+    onder_max: f32,
+    inhoud: impl FnOnce(&mut egui::Ui),
+) {
+    if !*open {
+        return;
+    }
+    let scherm = ctx.content_rect();
+    let p = Palet::van_ctx(ctx);
+    let mut sluiten = false;
+
+    // Gedimde achtergrond over het hoofdscherm (tussen kopbalk en onderbalk, zodat de kopbalk klikbaar blijft)
+    let dek_rect = egui::Rect::from_min_max(egui::pos2(scherm.left(), top_min), egui::pos2(scherm.right(), onder_max));
+    egui::Area::new(egui::Id::unique((id, "backdrop")))
+        .fixed_pos(dek_rect.min)
+        .order(egui::Order::Middle)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(dek_rect.size(), egui::Sense::click());
+            ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(if p.donker { 145 } else { 95 }));
+            if resp.clicked() {
+                sluiten = true;
+            }
+        });
+
+    let breedte = (scherm.width() - 16.0).max(260.0);
+    let max_h = (onder_max - top_min - 12.0).max(220.0);
+    egui::Area::new(egui::Id::unique(id))
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -(scherm.bottom() - onder_max + 6.0)))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.vlak)
+                .stroke(Stroke::new(1.0, p.rand))
+                .corner_radius(CornerRadius::same(14))
+                .shadow(schaduw(p.donker))
+                .inner_margin(Margin::symmetric(14, 12))
+                .show(ui, |ui| {
+                    ui.set_width(breedte - 28.0);
+                    ui.set_max_height(max_h - 24.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(titel).size(16.0).strong().color(p.tekst));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(egui::Button::new("Sluiten").min_size(egui::vec2(64.0, 28.0))).clicked() {
+                                sluiten = true;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt((id, "scroll"))
+                        .max_height((max_h - 76.0).max(140.0))
+                        .auto_shrink([false, true])
+                        .show(ui, inhoud);
+                });
+        });
+
+    if sluiten {
+        *open = false;
+    }
+}
+
 /// Tekent actieve toasts en ruimt verlopen meldingen op.
 pub fn toon_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>) {
     if toasts.is_empty() {
@@ -286,8 +386,13 @@ pub fn toon_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>) {
         return;
     }
     let p = Palet::van_ctx(ctx);
+    let y_offset = if smal(ctx) {
+        if cfg!(target_os = "android") { -104.0 } else { -84.0 }
+    } else {
+        -32.0
+    };
     egui::Area::new(egui::Id::unique("p2000-toasts"))
-        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -32.0))
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, y_offset))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             ui.vertical_centered(|ui| {

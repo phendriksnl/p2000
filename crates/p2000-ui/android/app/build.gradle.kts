@@ -12,13 +12,18 @@ android {
     defaultConfig {
         applicationId = "nl.barfu.p2000"
         minSdk = 24
-        // targetSdk 32: bij een pure NativeActivity (geen Kotlin-Activity) kunnen we POST_NOTIFICATIONS niet
-        // zelf runtime-aanvragen; op targetSdk ≤32 toont Android de notificatie-prompt automatisch zodra het
-        // kanaal wordt aangemaakt (App.onCreate). Zo werkt push bij een verse installatie zonder extra UI.
-        targetSdk = 32
-        versionCode = 1
-        versionName = "0.1"
+        // targetSdk 34: voorkomt de Play Protect-blokkade op nieuwere Android-versies; POST_NOTIFICATIONS wordt
+        // runtime aangevraagd in MainActivity op Android 13+.
+        targetSdk = 34
+        versionCode = 2
+        versionName = "0.2"
         ndk { abiFilters += "arm64-v8a" }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 
     buildTypes {

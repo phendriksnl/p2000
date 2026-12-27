@@ -10,15 +10,13 @@
         android:label="P2000"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="true"
-        android:extractNativeLibs="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
 
-        <!-- Onzichtbare launcher/trampoline: geeft een getikte pushmelding door aan de UI en start die. -->
+        <!-- Onzichtbare launcher/trampoline: vraagt meldingsrecht (Android 13+), geeft een getikte pushmelding door en start de UI. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
-            android:excludeFromRecents="true"
             android:noHistory="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

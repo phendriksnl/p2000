@@ -16,7 +16,11 @@ class App : Application() {
             getSystemService(NotificationManager::class.java).createNotificationChannel(kanaal)
         }
         FirebaseMessaging.getInstance().token.addOnCompleteListener { t ->
-            if (t.isSuccessful) Registratie.stuur(this, t.result)
+            if (t.isSuccessful) {
+                Registratie.stuur(this, t.result)
+            } else {
+                android.util.Log.w("p2000", "FCM-token ophalen mislukt", t.exception)
+            }
         }
     }
 }

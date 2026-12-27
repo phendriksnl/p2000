@@ -110,6 +110,10 @@ pub struct Tabel {
     vers: BTreeMap<String, f64>,
     sortering: (Kolom, bool),
     geselecteerd: Option<String>,
+    /// Snelle client-side tekstfilter op de geladen rijen.
+    zoek_lokaal: String,
+    /// Feedback-tijdstip voor CSV-kopie.
+    csv_gekopieerd: Option<f64>,
     /// Zichtbare kolommen (zelfde volgorde als `KOLOMMEN`).
     pub zichtbaar: [bool; 6],
 }
@@ -125,6 +129,8 @@ impl Tabel {
             vers: BTreeMap::new(),
             sortering: (Kolom::Tijd, false),
             geselecteerd: None,
+            zoek_lokaal: String::new(),
+            csv_gekopieerd: None,
             zichtbaar: [true; 6],
         }
     }
@@ -228,8 +234,13 @@ impl Tabel {
         }
         self.verwerk(k.basis, &ctx);
 
-        // Status + kolomkeuze
-        ui.horizontal(|ui| {
+        // Status + snel zoeken + kolommen + CSV
+        let nu = ui.input(|i| i.time);
+        let p = crate::stijl::Palet::van(ui);
+        let volgorde = self.volgorde();
+        let totaal_n = self.meldingen.len();
+        let getoond_n = volgorde.len();
+        ui.horizontal_wrapped(|ui| {
             let (kleur, tekst) = match &self.ws {
                 Some(Ws::Open(..)) => (Color32::from_rgb(60, 200, 90), "live".to_string()),
                 Some(Ws::Bezig(..)) | None => (Color32::from_rgb(235, 170, 30), "verbinden…".to_string()),
@@ -239,9 +250,34 @@ impl Tabel {
             crate::app::stip(ui, kleur);
             ui.label(tekst);
             ui.separator();
-            ui.label(format!("{} rijen", self.meldingen.len()));
+            let teller = if self.zoek_lokaal.trim().is_empty() {
+                format!("{totaal_n} rijen")
+            } else {
+                format!("{getoond_n} / {totaal_n} rijen")
+            };
+            ui.label(teller);
             ui.separator();
+            ui.add(
+                egui::TextEdit::singleline(&mut self.zoek_lokaal)
+                    .hint_text("🔎 filter rijen…")
+                    .desired_width((ui.available_width() - 200.0).clamp(120.0, 220.0)),
+            );
+            if !self.zoek_lokaal.is_empty() && ui.small_button("✖").on_hover_text("zoekfilter wissen").clicked() {
+                self.zoek_lokaal.clear();
+            }
             ui.menu_button("Kolommen", |ui| {
+                ui.horizontal(|ui| {
+                    if ui.small_button("Compact").clicked() {
+                        self.zichtbaar = [true, true, false, false, false, true];
+                    }
+                    if ui.small_button("Standaard").clicked() {
+                        self.zichtbaar = [true, true, true, false, true, true];
+                    }
+                    if ui.small_button("Alles").clicked() {
+                        self.zichtbaar = [true; 6];
+                    }
+                });
+                ui.separator();
                 for (i, (_, naam)) in KOLOMMEN.iter().enumerate() {
                     ui.checkbox(&mut self.zichtbaar[i], *naam);
                 }
@@ -251,6 +287,38 @@ impl Tabel {
             })
             .response
             .on_hover_text("kolommen tonen/verbergen");
+            if !volgorde.is_empty() && ui.button("📋 CSV").on_hover_text("zichtbare rijen kopiëren als CSV").clicked() {
+                let mut csv = String::from("tijd,discipline,prio,rssi,adres,tekst\n");
+                let esc = |s: &str| {
+                    if s.contains([',', '"', '\n', '\r']) {
+                        format!("\"{}\"", s.replace('"', "\"\""))
+                    } else {
+                        s.to_string()
+                    }
+                };
+                for &i in &volgorde {
+                    let m = &self.meldingen[i];
+                    let adr = adres(&m.tekst).map(|a| a.tekst()).unwrap_or_default();
+                    let rssi = m.rssi.map(|r| format!("{r:.0}")).unwrap_or_default();
+                    csv.push_str(&format!(
+                        "{},{},{},{},{},{}\n",
+                        esc(&m.tijd),
+                        esc(&m.discipline),
+                        esc(m.prio.as_str()),
+                        rssi,
+                        esc(&adr),
+                        esc(&m.tekst),
+                    ));
+                }
+                ui.ctx().copy_text(csv);
+                self.csv_gekopieerd = Some(nu);
+            }
+            if let Some(t) = self.csv_gekopieerd {
+                if nu - t < 2.5 {
+                    crate::stijl::badge(ui, "CSV gekopieerd", p.groen, p.vlak2);
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+                }
+            }
         });
 
         // De filters komen nu uit de zijbalk; een eigen SurrealQL-WHERE kan er optioneel bij (AND)
@@ -298,7 +366,19 @@ impl Tabel {
     }
 
     fn volgorde(&self) -> Vec<usize> {
-        let mut idx: Vec<usize> = (0..self.meldingen.len()).collect();
+        let q = self.zoek_lokaal.trim().to_lowercase();
+        let mut idx: Vec<usize> = (0..self.meldingen.len())
+            .filter(|&i| {
+                if q.is_empty() {
+                    return true;
+                }
+                let m = &self.meldingen[i];
+                m.tekst.to_lowercase().contains(&q)
+                    || m.discipline.to_lowercase().contains(&q)
+                    || m.plaats.as_deref().is_some_and(|p| p.to_lowercase().contains(&q))
+                    || m.incident.as_deref().is_some_and(|s| s.to_lowercase().contains(&q))
+            })
+            .collect();
         let (kolom, oplopend) = self.sortering;
         let m = &self.meldingen;
         let rang = |p: Prio| match p {
@@ -324,6 +404,20 @@ impl Tabel {
     fn tabel(&mut self, ui: &mut egui::Ui, k: &mut Kaartzaken<'_>) {
         let nu = ui.input(|i| i.time);
         let volgorde = self.volgorde();
+        if volgorde.is_empty() {
+            ui.add_space(12.0);
+            if matches!(self.ws, Some(Ws::Bezig(..)) | None) {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Live tabel laden…");
+                });
+            } else if !self.zoek_lokaal.trim().is_empty() {
+                crate::stijl::lege_staat(ui, "Geen rijen gevonden", "Pas het tekstfilter hierboven aan of wis het.");
+            } else {
+                crate::stijl::lege_staat(ui, "Geen rijen", "Geen meldingen voor de huidige filters / WHERE-voorwaarde.");
+            }
+            return;
+        }
         let adressen: Vec<Option<Adres>> = volgorde.iter().map(|i| adres(&self.meldingen[*i].tekst)).collect();
         // Alleen de aangevinkte kolommen (zelfde volgorde als KOLOMMEN)
         let zichtbaar: Vec<(Kolom, &'static str)> =
@@ -333,7 +427,7 @@ impl Tabel {
         let mut popup = None;
 
         // Op smalle schermen (telefoon) horizontaal scrollen, anders is de tekst onleesbaar
-        let smal = ui.ctx().content_rect().width() < 600.0;
+        let smal = crate::stijl::smal(ui.ctx());
         let min_breedte: f32 = zichtbaar.iter().map(|(kol, _)| kolom_min(*kol)).sum::<f32>() + 24.0;
         egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
             if smal {
@@ -544,12 +638,18 @@ impl KaartPopup {
                             if let Some(Some(n)) = naam {
                                 ui.label(RichText::new(format!("PDOK: {n}")).small().weak());
                             }
+                            if ui.small_button("+").on_hover_text("inzoomen").clicked() {
+                                let _ = self.mem.set_zoom((self.mem.zoom() + 1.0).min(19.0));
+                            }
+                            if ui.small_button("-").on_hover_text("uitzoomen").clicked() {
+                                let _ = self.mem.set_zoom((self.mem.zoom() - 1.0).max(5.0));
+                            }
                             if ui.small_button("centreren").clicked() {
                                 self.mem.center_at(pos);
                             }
                         });
                         let kleur = discipline_kleur(&self.melding.discipline);
-                        ui.add(Map::new(Some(tegels), &mut self.mem, pos).with_plugin(Speld { pos, kleur }));
+                        ui.add(Map::new(Some(tegels), &mut self.mem, pos).double_click_to_zoom(true).with_plugin(Speld { pos, kleur }));
                     }
                     (None, Some(None)) => {
                         ui.label(format!("Geen locatie gevonden voor “{term}”."));

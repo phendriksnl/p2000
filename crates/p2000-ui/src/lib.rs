@@ -29,12 +29,24 @@ fn android_main(android_app: winit::platform::android::activity::AndroidApp) {
         log::error!("PANIC: {info}");
     }));
     log::info!("android_main start");
-    // De interne datamap delen met de app: daar schrijft Kotlin het FCM-token en leest/schrijft de app het pushfilter.
-    app::zet_push_dir(android_app.internal_data_path());
+    // De interne datamap delen met de app: daar schrijft Kotlin het FCM-token en leest/schrijft de app het pushfilter
+    // én de eframe-opslag (zonder `persistence_path` vindt eframe op Android geen data_dir).
+    let data_dir = android_app.internal_data_path();
+    app::zet_push_dir(data_dir.clone());
+    let persistence_path = data_dir.map(|d| {
+        let files = d.join("files");
+        let base = if files.is_dir() { files } else { d };
+        base.join("app.ron")
+    });
     // walkers gebruikt op native reqwest+rustls voor de kaarttegels; die vraagt een crypto-provider vooraf.
     let _ = rustls::crypto::ring::default_provider().install_default();
     // We compileren voor Android met alleen de wgpu-renderer (glow/glutin werkt daar niet); dus expliciet kiezen.
-    let opties = NativeOptions { android_app: Some(android_app), renderer: eframe::Renderer::Wgpu, ..Default::default() };
+    let opties = NativeOptions {
+        android_app: Some(android_app),
+        renderer: eframe::Renderer::Wgpu,
+        persistence_path,
+        ..Default::default()
+    };
     match eframe::run_native(
         "P2000",
         opties,
