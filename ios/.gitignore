@@ -1,0 +1,4 @@
+.blood-native/
+.build/
+workspace.blood
+node_modules/

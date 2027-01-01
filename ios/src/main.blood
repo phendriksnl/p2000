@@ -1,0 +1,174 @@
+namespace app
+
+const API: str = "https://p2000.barfu.nl/api/meldingen?limit=40&test=false"
+const BG: native.Color = native.rgb(0x101822)
+const TILE: native.Color = native.rgb(0x1C2938)
+const SOFT: native.Color = native.rgb(0xA9BCD0)
+const GOLD: native.Color = native.rgb(0xF2A541)
+const META: native.Style = native.Style { color: SOFT, font_size: 14.0, weight: .Medium }
+const TITLE: native.Style = native.Style { color: native.WHITE, font_size: 30.0, weight: .Bold }
+const TILE_STYLE: native.Style = native.Style { background: TILE, radius: 16.0, padding: 16.0, gap: 9.0 }
+const BTN: native.Style = native.Style { color: GOLD, background: TILE, radius: 12.0, padding: 12.0, font_size: 15.0, weight: .Semibold }
+
+@derive(std.Json)
+pub struct Melding {
+    tijd: str
+    discipline: str
+    tekst: str
+    prio: str
+    capcodes: Vec<u32>
+}
+
+fn demo() -> Vec<Melding> {
+    [
+        Melding { tijd: "18:42", discipline: "brandweer", prio: "high", tekst: "P 1  Woningbrand • Kade, Sneek", capcodes: [900001,900002] },
+        Melding { tijd: "18:39", discipline: "ambulance", prio: "high", tekst: "A1  Medische hulp • Markt, Joure", capcodes: [900003] },
+        Melding { tijd: "18:35", discipline: "knrm", prio: "unknown", tekst: "KNRM  Boot in nood • Waddenzee", capcodes: [900004] },
+        Melding { tijd: "18:31", discipline: "brandweer", prio: "medium", tekst: "P 2  Stormschade • Park, IJlst", capcodes: [900005] },
+        Melding { tijd: "18:26", discipline: "politie", prio: "unknown", tekst: "POL  Verkeershinder • A7, Sneek", capcodes: [900006] }
+    ]
+}
+
+@derive(std.Json)
+pub struct State {
+    rows: Vec<Melding> = demo()
+    filter: str = ""
+    detail: i64 = -1
+    loading: bool = false
+    failed: bool = false
+    example: bool = true
+}
+
+@derive(Eq)
+pub enum Msg { Filter(str), Open(i64), Load, Result(bool,str), Demo }
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
+    match move msg {
+        .Filter(f) => { s.filter = move f }
+        .Open(i) => { s.detail = i }
+        .Demo => { s = State {} }
+        .Load => { s.loading = true; s.failed = false }
+        .Result(ok, body) => {
+            s.loading = false
+            s.failed = true
+            if !ok { return }
+            let rows = std.json.decode<Vec<Melding>>(body) catch { _ => return }
+            s.rows = move rows
+            s.failed = false
+            s.example = false
+            s.detail = -1
+        }
+    }
+}
+
+fn kleur(d: str) -> native.Color {
+    match d {
+        "brandweer" => native.rgb(0xFF8277)
+        "ambulance" => native.rgb(0xFFD05B)
+        "knrm" => native.rgb(0x64DAD0)
+        _ => native.rgb(0x89BFFF)
+    }
+}
+
+fn naam(d: str) -> str {
+    match d {
+        "brandweer" => "Brandweer"
+        "ambulance" => "Ambulance"
+        "politie" => "Politie"
+        "knrm" => "KNRM"
+        _ => d.clone()
+    }
+}
+
+fn chip(mut v: native.View<Msg>, s: State, key: str, label: str, f: str) {
+    let active = s.filter == f
+    v.button(key, label, .Filter(f.clone()), native.Style {
+        background: if active { GOLD } else { TILE }, color: if active { BG } else { native.WHITE },
+        padding_x: 11.0, padding_y: 11.0, radius: 20.0, font_size: 14.0, weight: .Semibold
+    })
+}
+
+fn card(mut v: native.View<Msg>, m: Melding, i: u64, detail: bool) {
+    v.col("item$i", TILE_STYLE) { v =>
+        if !detail { v.on_press(.Open(i.to_i64())) }
+        v.row("top", native.Style { align: .Center, gap: 8.0 }) { v =>
+            v.space("dot", native.Style { width: 9.0, height: 9.0, radius: 5.0, background: kleur(m.discipline) })
+            v.text("service", naam(m.discipline), native.Style { flex: 1.0, color: kleur(m.discipline), weight: .Semibold, font_size: 15.0 })
+            v.text("time", m.tijd, native.Style { font_size: 12.0, tabular: true, color: SOFT })
+        }
+        v.text("text", m.tekst, native.Style { font_size: 17.0, line_height: 23.0, weight: .Medium, color: native.WHITE })
+    }
+}
+
+pub fn draw(s: State, mut v: native.View<Msg>) {
+    v.col("app", native.Style { flex: 1.0, background: BG, padding_top: v.env.top + 16.0, padding_x: 16.0, gap: 14.0 }) { v =>
+        v.row("bar", native.Style { align: .Center, gap: 10.0 }) { v =>
+            v.text("logo", "P2000", native.Style { color: GOLD, weight: .Bold, font_size: 20.0 })
+            v.text("status", if s.example { "DEMO" } else { "OPGEHAALD" }, native.Style { flex: 1.0, ..META })
+            if s.detail >= 0 { v.button("back", "Terug", .Open(-1), BTN) }
+            else if s.loading { v.text("busy", "Ophalen…", META) }
+            else {
+                if !s.example { v.button("demo", "Demo", .Demo, BTN) }
+                v.button("load", if s.example { "Ophalen" } else { "Ververs" }, .Load, BTN)
+            }
+        }
+        if s.failed { v.text("error", "Ophalen mislukt. Vorige lijst behouden.", META) }
+        if s.detail >= 0 && s.detail.to_u64() < s.rows.len() {
+            let m = s.rows[s.detail.to_u64()]
+            v.text("heading", "Melding", TITLE)
+            v.scroll("details", native.Style { flex: 1.0, gap: 16.0, padding_bottom: v.env.bottom + 16.0 }) { v =>
+                card(mut v, m, 0, true)
+                v.col("priority", TILE_STYLE) { v =>
+                    v.text("label", "Prioriteit", META)
+                    v.text("value", match m.prio { "high" => "Hoog", "medium" => "Middel", "low" => "Laag", _ => "Onbekend" }, native.Style { font_size: 21.0, weight: .Bold, color: GOLD })
+                }
+                v.col("codes", TILE_STYLE) { v =>
+                    v.text("label", "Capcodes", META)
+                    for j in 0..m.capcodes.len() {
+                        v.text("code$j", "${m.capcodes[j]}", native.Style { tabular: true, font_size: 19.0, color: native.WHITE })
+                    }
+                }
+                if s.example { v.text("note", "Voorbeeld met verzonnen gegevens.", META) }
+            }
+        } else {
+            v.text("heading", "Meldingen", TITLE)
+            v.row("filters", native.Style { gap: 6.0 }) { v =>
+                chip(mut v,s,"all","Alles","")
+                chip(mut v,s,"fire","Brandweer","brandweer")
+                chip(mut v,s,"med","Ambu","ambulance")
+                chip(mut v,s,"high","Spoed","high")
+            }
+            v.scroll("list", native.Style { flex: 1.0, gap: 11.0, padding_bottom: v.env.bottom + 22.0 }) { v =>
+                let count: u64 = 0
+                for i in 0..s.rows.len() {
+                    let m = s.rows[i]
+                    if s.filter == "" || s.filter == m.discipline || (s.filter == "high" && m.prio == "high") {
+                        card(mut v,m,i,false)
+                        count += 1
+                    }
+                }
+                if count == 0 { v.text("empty", "Geen meldingen gevonden.", META) }
+            }
+        }
+    }
+    if s.loading { v.fetch("feed", native.Request { url: API }) { move r => .Result(r.ok,r.body.clone()) } }
+}
+
+test "filter en terug" {
+    let t = native.Test.open<State,Msg>(State {},draw,on)
+    t.tap("app/filters/fire")
+    t.tap("app/list/item3")
+    assert t.text("app/details/priority/value") == "Middel"
+    t.tap("app/bar/back")
+    assert t.text("app/heading") == "Meldingen"
+}
+
+test "API accepteert extra velden en bewaart de lijst bij een fout" {
+    let response = "[{\"id\":\"demo\",\"tijd\":\"2026-01-01T10:00:00Z\",\"discipline\":\"brandweer\",\"tekst\":\"Proef\",\"prio\":\"high\",\"capcodes\":[900001],\"locatie\":null}]"
+    let s = State {}
+    let cmds = native.Cmds<Msg> {}
+    on(mut s, .Result(true,response), mut cmds)
+    assert !s.example && s.rows.len() == 1
+    on(mut s, .Result(false,""), mut cmds)
+    assert s.failed && s.rows[0].tekst == "Proef"
+}
